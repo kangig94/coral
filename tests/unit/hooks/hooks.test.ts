@@ -729,6 +729,70 @@ describe('ralph-loop hook', () => {
     expect(existsSync(statePath.replace(/\.json$/u, '.active'))).toBe(false);
   });
 
+  function stopCopilot(fixture: HookFixture, sessionId: string, events: unknown[]): HookRunResult {
+    const transcriptPath = join(fixture.root, 'events.jsonl');
+    writeFileSync(transcriptPath, events.map((event) => JSON.stringify(event)).join('\n') + '\n');
+    return runHook(
+      RALPH_LOOP_HOOK,
+      { hook_event_name: 'Stop', session_id: sessionId, stop_reason: 'end_turn', transcript_path: transcriptPath },
+      { CLAUDE_PROJECT_DIR: fixture.projectRoot, TMPDIR: fixture.tmpRoot, COPILOT_PLUGIN_ROOT: fixture.pluginRoot },
+    );
+  }
+
+  it.each(['<promise>TASK COMPLETE</promise>', '<abort>STOP_LOOP</abort>'])(
+    'ends the Copilot loop when the current final answer contains %s',
+    (marker) => {
+      const fixture = createFixture();
+      const sessionId = 'ralph-copilot-done';
+      const statePath = startLoop(fixture, sessionId, PLAN_MODE_STATE);
+      const events = [
+        { type: 'assistant.turn_start', data: { turnId: '0' } },
+        { type: 'assistant.message', data: { turnId: '0', phase: 'final_answer', content: marker } },
+        { type: 'assistant.turn_end', data: { turnId: '0' } },
+        { type: 'hook.start', data: { hookType: 'agentStop' } },
+      ];
+
+      expect(stopCopilot(fixture, sessionId, events).stdout.trim()).toBe('');
+      expect(existsSync(statePath)).toBe(false);
+      expect(existsSync(statePath.replace(/\.json$/u, '.active'))).toBe(false);
+      expect(stopCopilot(fixture, sessionId, events).stdout.trim()).toBe('');
+    },
+  );
+
+  it('continues Copilot work despite a subagent promise', () => {
+    const fixture = createFixture();
+    const sessionId = 'ralph-copilot-unfinished';
+    const statePath = startLoop(fixture, sessionId, PLAN_MODE_STATE);
+    const promise = '<promise>TASK COMPLETE</promise>';
+    const result = stopCopilot(fixture, sessionId, [
+      { type: 'assistant.turn_start', data: { turnId: '1' } },
+      { type: 'assistant.message', data: { turnId: '1', phase: 'final_answer', content: 'Still working.' } },
+      { type: 'assistant.turn_end', data: { turnId: '1' } },
+      { type: 'assistant.message', agentId: 'child', data: { turnId: '1', phase: 'final_answer', content: promise } },
+      { type: 'assistant.turn_end', agentId: 'child', data: { turnId: '1' } },
+    ]);
+
+    expect(expectStopOutput(result).decision).toBe('block');
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ iteration: 2 });
+  });
+
+  it('ignores a previous final answer when the current Copilot turn has only commentary', () => {
+    const fixture = createFixture();
+    const sessionId = 'ralph-copilot-stale';
+    const statePath = startLoop(fixture, sessionId, PLAN_MODE_STATE);
+    const promise = '<promise>TASK COMPLETE</promise>';
+    const result = stopCopilot(fixture, sessionId, [
+      { type: 'assistant.message', data: { turnId: '0', phase: 'final_answer', content: promise } },
+      { type: 'assistant.turn_end', data: { turnId: '0' } },
+      { type: 'assistant.turn_start', data: { turnId: '1' } },
+      { type: 'assistant.message', data: { turnId: '1', phase: 'commentary', content: promise } },
+      { type: 'assistant.turn_end', data: { turnId: '1' } },
+    ]);
+
+    expect(expectStopOutput(result).decision).toBe('block');
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ iteration: 2 });
+  });
+
   it('reports a loop whose state disappeared, once, and stays silent for a session that never ran', () => {
     const fixture = createFixture();
     const statePath = startLoop(fixture, 'ralph-lost', PLAN_MODE_STATE);
