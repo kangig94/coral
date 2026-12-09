@@ -1,3 +1,4 @@
+import type { HostPressurePolicy } from '../../infra/host-pressure.js';
 import type { ExecutionOwner } from '../../runtime/execution-owner.js';
 import type { JobPhase } from '../phase.js';
 
@@ -174,6 +175,7 @@ export interface JobAdmissionPort {
     executionOwner: ExecutionOwner,
     pool: LaunchPool,
     acceptedWork?: boolean,
+    pressurePolicy?: HostPressurePolicy,
   ): AdmissionResult;
   releaseLaunch(permit: LaunchPermit): LaunchRelease;
 }
@@ -192,7 +194,13 @@ export interface JobLaunchRecoveryPort {
     pool: LaunchPool,
     holder?: Extract<PermitHolder, { kind: 'recovery' | 'undecided-provider-operation' }>,
   ): LaunchPermit;
-  restoreQueuedLaunch(jobId: string, provider: string, executionOwner: ExecutionOwner, pool: LaunchPool): QueuedHandle;
+  restoreQueuedLaunch(
+    jobId: string,
+    provider: string,
+    executionOwner: ExecutionOwner,
+    pool: LaunchPool,
+    pressurePolicy?: HostPressurePolicy,
+  ): QueuedHandle;
   holdUndecidedProviderOperationLaunch(permit: LaunchPermit, recordKeys: readonly string[]): LaunchPermit | null;
   reclaimLaunchPermit(permit: LaunchPermit): boolean;
 }

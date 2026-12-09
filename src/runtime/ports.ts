@@ -1,4 +1,4 @@
-import type { HostPressure } from '../infra/host-pressure.js';
+import type { HostPressureObservation } from '../infra/host-pressure.js';
 import type { AsyncRecordedProcessObserver, ProcessIncarnation, ProcessLiveness } from '../infra/node-process.js';
 import type {
   failureDomainContainment,
@@ -183,7 +183,7 @@ export type RuntimeExecOptions = {
 };
 
 export interface ProcessPort {
-  readHostPressure(): HostPressure;
+  readHostPressure(): HostPressureObservation;
   refreshHostPressure(): Promise<void>;
   stopHostPressure(): Promise<void>;
   readonly failureDomainRoot: FailureDomainRoot;

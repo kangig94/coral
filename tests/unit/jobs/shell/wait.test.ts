@@ -274,7 +274,9 @@ it('settles an active-journal decode failure as unreadable and propagates a code
 
 it('shows the live pressure reason in queued jobs wait progress', async () => {
   const f = fixture();
-  f.runtime.process.readHostPressure = () => ({ kind: 'pressured', signal: 'memory', reading: 'full avg10=15.00' });
+  f.runtime.process.readHostPressure = () => [
+    { kind: 'psi', signal: 'memory', value: 15, reading: 'full avg10=15.00' },
+  ];
   const coordinator = new LaunchCoordinator({ runtime: f.runtime });
   coordinator.requestLaunch('running', 'codex', { kind: 'provider-session', id: 's' }, 'default');
   coordinator.requestLaunch('job-1', 'codex', { kind: 'provider-session', id: 's' }, 'default');
@@ -283,9 +285,11 @@ it('shows the live pressure reason in queued jobs wait progress', async () => {
   const stream = f.clientWait({ jobIds: ['job-1'], timeoutSeconds: 1 });
   const delivered = (await nextDelivered(stream)).value;
   const event = parseWaitStreamEventValue(delivered);
-  expect(event).toMatchObject({ type: 'queued', reason: 'pressure: memory full avg10=15.00' });
+  expect(event).toMatchObject({ type: 'queued', reason: 'host memory pressure full avg10=15.00 ≥ 10 (default)' });
   if (event?.type !== 'queued') throw new Error('Expected queued event');
-  expect(formatWaitQueued(event)).toContain('queued at position 1 (pressure: memory full avg10=15.00)');
+  expect(formatWaitQueued(event)).toContain(
+    'queued at position 1 (host memory pressure full avg10=15.00 ≥ 10 (default))',
+  );
   await stream.return(undefined);
   await coordinator.settlePendingLaunches();
 });

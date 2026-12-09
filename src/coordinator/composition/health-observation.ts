@@ -13,7 +13,11 @@ import type { StoragePort } from '../../infra/port-types.js';
 import type { Runtime } from '../../runtime/ports.js';
 import { listAttachedSessions } from '../../discuss/shell/live-registry.js';
 import { isLivePhase } from '../../jobs/phase.js';
-import type { LaunchPermitReclamationDiagnostic, LaunchReleaseDiagnostic } from '../../jobs/contracts/admission.js';
+import {
+  LAUNCH_POOLS,
+  type LaunchPermitReclamationDiagnostic,
+  type LaunchReleaseDiagnostic,
+} from '../../jobs/contracts/admission.js';
 import type { HealthSnapshot } from '../../transport/server-ports.js';
 import { type createRuntimeState, type LifecycleController } from '../lifecycle.js';
 import type { KbDaemonSupervisor } from '../live/kb-daemon-supervisor/index.js';
@@ -380,6 +384,10 @@ export function createCoordinatorHealthReader({
     const sentinelId = runtime.env.get('CORAL_SENTINEL_ID');
     const coordinatorLogPath = getCoordinatorLogPath();
     const retention = retentionStatus?.() ?? null;
+    const queuePressureHolds = LAUNCH_POOLS.flatMap((pool) => {
+      const reason = world.launchCoordinator.queuePressureReason(pool);
+      return reason === undefined ? [] : [{ pool, reason }];
+    });
     return boundHealthLists({
       status: coarseStatus,
       ...(retention === null ? {} : { retention }),
@@ -406,6 +414,7 @@ export function createCoordinatorHealthReader({
       activeJobs,
       liveDiscuss: listAttachedSessions(world.discussRegistry).length,
       queueDepth: world.launchCoordinator.queueDepth(),
+      ...(queuePressureHolds.length === 0 ? {} : { queuePressureHolds }),
       inflightRequests: world.idleTimer.inflightRequests,
       textProjectionState: options.getTextProjectionState?.() ?? 'idle',
       resources: readResourceSnapshot(runtime.storage, readIpcOpenSockets(), eventStreamResponseCount()),
@@ -415,7 +424,7 @@ export function createCoordinatorHealthReader({
       diagnostics: {
         ...diagnostics,
         ...(coordinatorLogPath === undefined ? {} : { coordinatorLogPath }),
-        hostPressure: runtime.process.readHostPressure(),
+        hostPressure: world.launchCoordinator.hostPressureStatus(),
         failureDomainRoot: runtime.process.failureDomainRoot,
         coordinatorObservedFailureDomainRefusalHistory: {
           entries: runtime.process.readRecentFailureDomainRefusals(),

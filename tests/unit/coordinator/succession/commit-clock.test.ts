@@ -23,7 +23,7 @@ function fixture() {
   const time = new VirtualTime();
   let offset = 0;
   Object.assign(time, { now: () => Number(time.monotonicNow()) + offset });
-  const runtime = { time, ids: {} } as unknown as Runtime;
+  const runtime = { time, ids: {}, env: { get: () => undefined } } as unknown as Runtime;
   const launch = new LaunchCoordinator({ runtime });
   const state = { attemptAbort: new AbortController() } as CommitState;
   const kbPark = vi.fn(async () => {});

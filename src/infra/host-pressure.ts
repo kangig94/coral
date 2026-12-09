@@ -1,18 +1,46 @@
-import { backendLog } from './backend-log.js';
 import { gracefulKill } from './process-supervision.js';
 import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
-import type { ChildProcessLike, EnvPort, TimePort, TimerHandle } from './port-types.js';
+import type { ChildProcessLike, TimePort, TimerHandle } from './port-types.js';
 
 export type HostPressure =
   | Readonly<{ kind: 'calm' }>
   | Readonly<{ kind: 'pressured'; signal: 'memory' | 'io'; reading: string }>
   | Readonly<{ kind: 'unobservable'; reason: string }>;
 
-const MEMORY_FULL_AVG10_THRESHOLD = 10;
-const IO_FULL_AVG10_THRESHOLD = 10;
+export const HOST_PRESSURE_MODE_ENV = 'CORAL_HOST_PRESSURE';
+export const HOST_PRESSURE_IO_THRESHOLD_ENV = 'CORAL_HOST_PRESSURE_IO_THRESHOLD';
 
-export function classifyPsi(signal: 'memory' | 'io', text: string | null): HostPressure {
+export type HostPressurePolicy =
+  | Readonly<{ kind: 'ignore' }>
+  | Readonly<{ kind: 'observe'; ioThreshold: number; ioThresholdSource: 'default' | 'configured' | 'invalid' }>;
+
+const MEMORY_FULL_AVG10_THRESHOLD = 10;
+const MAC_MEMORY_LEVEL_THRESHOLD = 2;
+const DEFAULT_IO_FULL_AVG10_THRESHOLD = 10;
+
+type PressureReading =
+  | Readonly<{ kind: 'psi'; signal: 'memory' | 'io'; value: number; reading: string }>
+  | Readonly<{ kind: 'mac-memory'; value: number }>
+  | Extract<HostPressure, { kind: 'unobservable' }>;
+
+export type HostPressureObservation = readonly PressureReading[];
+
+export function parseHostPressurePolicy(env: Readonly<Record<string, string | undefined>>): HostPressurePolicy {
+  if (env[HOST_PRESSURE_MODE_ENV] === 'ignore') return { kind: 'ignore' };
+  const raw = env[HOST_PRESSURE_IO_THRESHOLD_ENV];
+  const value = Number(raw);
+  if (Number.isFinite(value) && value > 0 && value <= 100) {
+    return { kind: 'observe', ioThreshold: value, ioThresholdSource: 'configured' };
+  }
+  return {
+    kind: 'observe',
+    ioThreshold: DEFAULT_IO_FULL_AVG10_THRESHOLD,
+    ioThresholdSource: raw === undefined ? 'default' : 'invalid',
+  };
+}
+
+export function parsePsi(signal: 'memory' | 'io', text: string | null): PressureReading {
   const lines = text?.split('\n').filter((line) => /^full\s/.test(line)) ?? [];
   const match =
     lines.length === 1
@@ -20,28 +48,59 @@ export function classifyPsi(signal: 'memory' | 'io', text: string | null): HostP
       : null;
   if (match === null || Number(match[1]) > 100)
     return { kind: 'unobservable', reason: `${signal} PSI missing or malformed` };
-  const value = Number(match[1]);
-  const threshold = signal === 'memory' ? MEMORY_FULL_AVG10_THRESHOLD : IO_FULL_AVG10_THRESHOLD;
-  return value >= threshold ? { kind: 'pressured', signal, reading: `full avg10=${match[1]}` } : { kind: 'calm' };
+  return { kind: 'psi', signal, value: Number(match[1]), reading: `full avg10=${match[1]}` };
 }
 
-export function classifyMacPressure(text: string | null): HostPressure {
+export function parseMacPressure(text: string | null): PressureReading {
   if (text === null || !/^\d+$/.test(text.trim()))
     return { kind: 'unobservable', reason: 'memory sysctl missing or malformed' };
   const level = Number(text.trim());
   if (!Number.isSafeInteger(level)) return { kind: 'unobservable', reason: 'memory sysctl malformed' };
-  return level >= 2 ? { kind: 'pressured', signal: 'memory', reading: `level=${level}` } : { kind: 'calm' };
+  return { kind: 'mac-memory', value: level };
 }
 
-export function combineHostPressure(signals: readonly HostPressure[]): HostPressure {
-  const pressured = signals.find((signal) => signal.kind === 'pressured');
-  if (pressured !== undefined) return pressured;
-  const reasons = signals.flatMap((signal) => (signal.kind === 'unobservable' ? [signal.reason] : []));
-  return reasons.length > 0 ? { kind: 'unobservable', reason: reasons.join('; ') } : { kind: 'calm' };
+export function assessHostPressure(
+  observation: HostPressureObservation,
+  policy: HostPressurePolicy,
+): { status: HostPressure; holdReason?: string } {
+  if (policy.kind === 'ignore') return { status: { kind: 'unobservable', reason: 'ignored' } };
+  const unavailable: string[] = [];
+  for (const sample of observation) {
+    if (sample.kind === 'unobservable') {
+      unavailable.push(sample.reason);
+      continue;
+    }
+    const signal = sample.kind === 'psi' ? sample.signal : 'memory';
+    const threshold =
+      sample.kind === 'mac-memory'
+        ? MAC_MEMORY_LEVEL_THRESHOLD
+        : signal === 'io'
+          ? policy.ioThreshold
+          : MEMORY_FULL_AVG10_THRESHOLD;
+    if (sample.value < threshold) continue;
+    const reading = sample.kind === 'psi' ? sample.reading : `level=${sample.value}`;
+    const source =
+      signal === 'io' && policy.ioThresholdSource === 'configured' ? HOST_PRESSURE_IO_THRESHOLD_ENV : 'default';
+    const fallback =
+      policy.ioThresholdSource === 'invalid'
+        ? ` (invalid ${HOST_PRESSURE_IO_THRESHOLD_ENV}, using ${policy.ioThreshold}% for I/O)`
+        : '';
+    return {
+      status: { kind: 'pressured', signal, reading },
+      holdReason: `host ${signal === 'io' ? 'I/O' : 'memory'} pressure ${reading} ≥ ${threshold} (${source})${fallback}`,
+    };
+  }
+  return {
+    status: unavailable.length > 0 ? { kind: 'unobservable', reason: unavailable.join('; ') } : { kind: 'calm' },
+  };
+}
+
+function unavailablePressure(reason: string): HostPressureObservation {
+  return [{ kind: 'unobservable', reason }];
 }
 
 export interface HostPressureMonitor {
-  read(): HostPressure;
+  read(): HostPressureObservation;
   refresh(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -52,33 +111,33 @@ const PRESSURE_PROBE_TIMEOUT_MS = 1_000;
 async function observeHostPressure(
   platform: NodeJS.Platform,
   signal: AbortSignal,
-  accept: (reading: HostPressure) => void,
+  accept: (reading: HostPressureObservation) => void,
   time: Pick<TimePort, 'setTimeout' | 'clearTimeout'>,
-): Promise<HostPressure> {
+): Promise<HostPressureObservation> {
   if (platform === 'linux') {
-    const readings: HostPressure[] = [
+    const readings: PressureReading[] = [
       { kind: 'unobservable', reason: 'memory PSI pending' },
       { kind: 'unobservable', reason: 'io PSI pending' },
     ];
     await Promise.all(
       (['memory', 'io'] as const).map(async (resource, index) => {
         const text = await readFile(`/proc/pressure/${resource}`, { encoding: 'utf-8', signal }).catch(() => null);
-        readings[index] = classifyPsi(resource, text);
-        accept(combineHostPressure(readings));
+        readings[index] = parsePsi(resource, text);
+        accept([...readings]);
       }),
     );
-    return combineHostPressure(readings);
+    return readings;
   }
   if (platform === 'darwin') {
     return new Promise((resolve) => {
-      let reading: HostPressure = { kind: 'unobservable', reason: 'memory sysctl unavailable' };
+      let reading: PressureReading = { kind: 'unobservable', reason: 'memory sysctl unavailable' };
       let terminating = false;
       const child = execFile(
         '/usr/sbin/sysctl',
         ['-n', 'kern.memorystatus_vm_pressure_level'],
         { encoding: 'utf-8', maxBuffer: 1024 },
         (error, stdout) => {
-          if (error === null) reading = classifyMacPressure(stdout);
+          if (error === null) reading = parseMacPressure(stdout);
         },
       );
       const terminate = (): void => {
@@ -90,32 +149,20 @@ async function observeHostPressure(
       };
       child.on('close', () => {
         signal.removeEventListener('abort', terminate);
-        resolve(reading);
+        resolve([reading]);
       });
       signal.addEventListener('abort', terminate, { once: true });
       if (signal.aborted) terminate();
     });
   }
-  return { kind: 'unobservable', reason: `unsupported platform: ${platform}` };
+  return unavailablePressure(`unsupported platform: ${platform}`);
 }
 
 export function createHostPressureMonitor(
   platform: NodeJS.Platform,
   time: Pick<TimePort, 'monotonicNow' | 'setTimeout' | 'clearTimeout'>,
-  env: Pick<EnvPort, 'get'>,
 ): HostPressureMonitor {
-  const mode = env.get('CORAL_HOST_PRESSURE');
-  if (mode === 'ignore') {
-    return {
-      read: () => ({ kind: 'unobservable', reason: 'ignored' }),
-      refresh: async () => {},
-      stop: async () => {},
-    };
-  }
-  if (mode !== undefined && mode !== 'observe') {
-    backendLog.warn('Invalid CORAL_HOST_PRESSURE; expected "observe" or "ignore". Using "observe".');
-  }
-  let observation: HostPressure = { kind: 'unobservable', reason: 'not sampled' };
+  let observation = unavailablePressure('not sampled');
   let observedAt: number | null = null;
   let stopped = false;
   let inFlight: Promise<void> | null = null;
@@ -126,10 +173,10 @@ export function createHostPressureMonitor(
 
   return {
     read: () => {
-      if (stopped) return { kind: 'unobservable', reason: 'pressure monitor stopped' };
+      if (stopped) return unavailablePressure('pressure monitor stopped');
       if (observedAt === null) return observation;
       if (Number(time.monotonicNow()) - observedAt >= PRESSURE_FRESHNESS_MS) {
-        return { kind: 'unobservable', reason: 'pressure observation stale' };
+        return unavailablePressure('pressure observation stale');
       }
       return observation;
     },
@@ -137,7 +184,7 @@ export function createHostPressureMonitor(
       if (stopped) return Promise.resolve();
       if (inFlight !== null) return inFlight;
       const startedAt = Number(time.monotonicNow());
-      let latest: HostPressure = { kind: 'unobservable', reason: 'pressure probe pending' };
+      let latest: HostPressureObservation = [];
       const probe = new AbortController();
       controller = probe;
       inFlight = new Promise<void>((resolve) => {
@@ -146,8 +193,8 @@ export function createHostPressureMonitor(
       const pending = inFlight;
       deadline = time.setTimeout(() => {
         deadline = null;
-        observation =
-          latest.kind === 'pressured' ? latest : { kind: 'unobservable', reason: 'pressure probe timed out' };
+        const measured = latest.filter((reading) => reading.kind !== 'unobservable');
+        observation = [...measured, ...unavailablePressure('pressure probe timed out')];
         observedAt = startedAt;
         probe.abort();
         finishRefresh?.();
@@ -171,7 +218,7 @@ export function createHostPressureMonitor(
         })
         .catch(() => {
           if (!stopped && !probe.signal.aborted) {
-            observation = { kind: 'unobservable', reason: 'pressure probe failed' };
+            observation = unavailablePressure('pressure probe failed');
             observedAt = null;
           }
         })

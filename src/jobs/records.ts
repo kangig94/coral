@@ -282,6 +282,7 @@ export type JobsListResponse = {
 };
 
 export type JobDetailResponse = {
+  queuePressureReason?: string;
   workflowChildren?: JobsListResponse['jobs'];
   executionAddressing?: 'lifetime';
   availability?: ResultAvailability;

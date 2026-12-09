@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { LaunchCoordinator } from '#src/coordinator/live/admission.js';
 import { main } from '#src/coordinator/bootstrap.js';
 import { createCoordinatorHealthReader } from '#src/coordinator/composition/health-observation.js';
 import { readRecentFailureDomainRefusals } from '#src/infra/failure-domain.js';
@@ -66,13 +67,7 @@ it('reports timestamped coordinator-observed refusal history and its observation
       idleTimer: { isDraining: false, inflightRequests: 0 },
       providerProxyLifecycleRef: { get: () => null },
       discussRegistry: { contexts: new Map() },
-      launchCoordinator: {
-        active: 0,
-        queueDepth: () => 0,
-        activeLaunchPermits: () => [],
-        launchReleaseDiagnostics: () => [],
-        launchReclamationDiagnostics: () => [],
-      },
+      launchCoordinator: new LaunchCoordinator({ runtime }),
     },
     options: {},
     runtimeState: {
@@ -94,17 +89,25 @@ it('reports timestamped coordinator-observed refusal history and its observation
   } as unknown as Parameters<typeof createCoordinatorHealthReader>[0];
   const readHealth = createCoordinatorHealthReader(input);
   const health = readHealth();
+  expect(health).not.toHaveProperty('queuePressureHolds');
   expect(health.diagnostics?.coordinatorLogPath).toBe(coordinatorLogPath);
   expect(readHealth.readLiveness()).not.toHaveProperty('diagnostics');
   logPath.mockReturnValue(undefined);
   expect(readHealth().diagnostics).not.toHaveProperty('coordinatorLogPath');
   expect(health.diagnostics?.hostPressure).toEqual({ kind: 'unobservable', reason: 'simulation' });
-  runtime.process.readHostPressure = () => ({ kind: 'pressured', signal: 'io', reading: 'full avg10=12' });
+  runtime.process.readHostPressure = () => [{ kind: 'psi', signal: 'io', value: 12, reading: 'full avg10=12' }];
   expect(createCoordinatorHealthReader(input)().diagnostics?.hostPressure).toEqual({
     kind: 'pressured',
     signal: 'io',
     reading: 'full avg10=12',
   });
+  const admission = input.world.launchCoordinator;
+  const owner = { kind: 'discussion', id: 'discussion' } as const;
+  expect(admission.requestLaunch('active', 'codex', owner, 'discuss')).toMatchObject({ type: 'immediate' });
+  expect(admission.requestLaunch('held', 'codex', owner, 'discuss')).toMatchObject({ type: 'queued' });
+  expect(readHealth().queuePressureHolds).toEqual([
+    { pool: 'discuss', reason: 'host I/O pressure full avg10=12 ≥ 10 (default)' },
+  ]);
   expect(health.diagnostics?.failureDomainRoot).toEqual({ kind: 'placed', root: '/inherited' });
   expect(health.diagnostics?.coordinatorObservedFailureDomainRefusalHistory?.entries).toEqual(
     expect.arrayContaining([

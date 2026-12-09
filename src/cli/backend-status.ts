@@ -322,6 +322,7 @@ type BackendStatus = {
   activeJobs: number;
   inflightRequests: number;
   queueDepth?: number;
+  queuePressureHolds?: BackendHealth['queuePressureHolds'];
   kernel: BackendHealth['kernel'];
   textProjectionState: BackendHealth['textProjectionState'];
   components: BackendHealth['components'];

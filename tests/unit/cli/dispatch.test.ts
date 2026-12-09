@@ -533,6 +533,8 @@ describe('command client routing', () => {
     // wire. (CORAL_JOB_ID etc. are exercised in the env-sanitize unit tests;
     // here we use an inert daemon-owned key so we don't trip child-IPC auth.)
     vi.stubEnv('CORAL_ENV_PASSTHROUGH', 'FOO');
+    vi.stubEnv('CORAL_HOST_PRESSURE', 'observe');
+    vi.stubEnv('CORAL_HOST_PRESSURE_IO_THRESHOLD', '');
     mockState.request.mockResolvedValueOnce({ job: 'session-job' });
     const program = buildProgram();
     const client = makeClient(projectRoot, findCommand(program, 'claude'));
@@ -540,8 +542,12 @@ describe('command client routing', () => {
     await client.createSession('claude', 'hi', {});
 
     const [, body] = mockState.request.mock.calls[0] as [string, Record<string, unknown>];
-    expect(body.coralEnv).toMatchObject({ CORAL_CODEX_MODEL: 'gpt-5.6-sol' });
+    expect(body.coralEnv).toMatchObject({
+      CORAL_CODEX_MODEL: 'gpt-5.6-sol',
+      CORAL_HOST_PRESSURE: 'observe',
+    });
     expect(body.coralEnv).not.toHaveProperty('CORAL_ENV_PASSTHROUGH');
+    expect(body.coralEnv).not.toHaveProperty('CORAL_HOST_PRESSURE_IO_THRESHOLD');
   });
 
   it('scopes jobs.list to the caller project root by default', async () => {

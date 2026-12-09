@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { coralEnvForwardSchema, invocationCoralEnvSnapshot } from '#src/infra/env-sanitize.js';
+import { parseHostPressurePolicy } from '#src/infra/host-pressure.js';
 import { buildControllerEnv } from '#src/transport/invocation-context.js';
 
 describe('failure-domain invocation isolation', () => {
@@ -67,6 +68,15 @@ describe('buildControllerEnv coralEnv forwarding', () => {
   it('treats a present-but-empty coralEnv as authoritative — clears daemon config so the provider defaults', () => {
     const env = buildControllerEnv({ coralEnv: {} }, { CORAL_CODEX_MODEL: 'gpt-5.5' });
     expect(env).toEqual({});
+  });
+
+  it('uses the default I/O pressure threshold when the forwarded threshold is empty', () => {
+    const env = buildControllerEnv(
+      { coralEnv: { CORAL_HOST_PRESSURE_IO_THRESHOLD: '' } },
+      { CORAL_HOST_PRESSURE_IO_THRESHOLD: '40' },
+    );
+    expect(env).not.toHaveProperty('CORAL_HOST_PRESSURE_IO_THRESHOLD');
+    expect(parseHostPressurePolicy(env)).toEqual({ kind: 'observe', ioThreshold: 10, ioThresholdSource: 'default' });
   });
 
   it('clears daemon config when the caller forwards only reserved keys (they filter out to empty)', () => {

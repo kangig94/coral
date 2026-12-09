@@ -3,6 +3,7 @@ import {
   ADMISSION_READ_RETRY_MS,
   ADMISSION_READ_TIMEOUT_MS,
 } from '../../jobs/admission-read.js';
+import { HOST_PRESSURE_IO_THRESHOLD_ENV, HOST_PRESSURE_MODE_ENV } from '../../infra/host-pressure.js';
 import type { ProviderRequest } from '../../providers/contract.js';
 import { hasUnterminalRetentionDiscardRequest, type JobConversation } from '../../jobs/conversation/entry.js';
 import { resolveEffort } from '../../providers/request-policy.js';
@@ -128,7 +129,7 @@ export class JobLaunchService {
         throw err;
       }
     }
-    const effectiveCoralEnv = buildEffectiveCoralEnv(ctx.coralEnv, { effort: input.effort });
+    const effectiveCoralEnv = buildEffectiveCoralEnv(this.launchCoralEnv(ctx), { effort: input.effort });
     const cwd = input.cwd ?? ctx.projectRoot;
     const requestName = resolvedAgent?.name ?? input.name;
     const name = requestName ?? `session-${this.deps.runtime.time.now()}`;
@@ -357,12 +358,24 @@ export class JobLaunchService {
     return { sessions: this.deps.conversationManager.list(providerName) };
   }
 
+  private launchCoralEnv(ctx: InvocationContext): Record<string, string> {
+    const env = ctx.coralEnv;
+    const keys = [HOST_PRESSURE_MODE_ENV, HOST_PRESSURE_IO_THRESHOLD_ENV];
+    if (ctx.principal.transport !== 'internal' || keys.some((key) => env[key] !== undefined)) return env;
+    const launchEnv = { ...env };
+    for (const key of keys) {
+      const value = this.deps.runtime.env.get(key);
+      if (value !== undefined) launchEnv[key] = value;
+    }
+    return launchEnv;
+  }
+
   private buildContinuationProfile(
     input: Pick<JobResumeRequest, 'effort' | 'bypassPermissions' | 'systemPrompt' | 'instruction'>,
     session: JobConversation,
     ctx: InvocationContext,
   ): CanonicalContinuationProfile {
-    const coralEnv = buildEffectiveCoralEnv(ctx.coralEnv, {
+    const coralEnv = buildEffectiveCoralEnv(this.launchCoralEnv(ctx), {
       effort: input.effort,
       controllerProfile: session.controllerProfile,
     });

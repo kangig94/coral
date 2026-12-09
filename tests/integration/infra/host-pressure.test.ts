@@ -54,7 +54,7 @@ describe.skipIf(process.platform === 'win32')('host pressure subprocess ownershi
       return child;
     }) as typeof childProcess.execFile);
     const clock = new VirtualTime();
-    const monitor = createHostPressureMonitor('darwin', clock, { get: () => 'observe' });
+    const monitor = createHostPressureMonitor('darwin', clock);
     try {
       const refresh = monitor.refresh();
       const owned = children[0];

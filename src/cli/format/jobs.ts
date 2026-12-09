@@ -584,6 +584,7 @@ export function formatJobDetail(
       ? undefined
       : `Finishing status: ${status.finishingStatus.kind}; ${status.finishingStatus.reason}; successor=${status.finishingStatus.successor}`,
     `Readiness: ${response.readiness}`,
+    response.queuePressureReason === undefined ? undefined : `Waiting for: ${response.queuePressureReason}`,
     status.provider === null ? undefined : `Provider: ${status.provider}`,
     `Kind: ${status.jobKind}`,
     `Owner: ${status.owner.kind} ${status.owner.id}`,

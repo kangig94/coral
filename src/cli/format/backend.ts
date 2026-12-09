@@ -2292,6 +2292,10 @@ function formatRunningOverviewLines(health: RunningHealth): string[] {
   ];
   if (typeof health.queueDepth === 'number') {
     lines.push(`Queue depth: ${health.queueDepth}`);
+    for (const { pool, reason } of health.queuePressureHolds ?? []) {
+      const label = pool === 'default' ? 'Waiting for' : `Waiting for (${pool})`;
+      lines.push(`  ${label}: ${reason}`);
+    }
   }
   return lines;
 }

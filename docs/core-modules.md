@@ -24,7 +24,7 @@ The coordinator is a composition root, not a domain. The root is split into a co
 
 The backend uses a **single Runtime world** pattern: one interface with a fixed set of I/O subports (time, storage, paths, process, ids, env), swapped once at composition. Every I/O-touching module routes through it. The real runtime is used in production; a deterministic counterpart powers the simulation lane.
 
-`infra/host-pressure.ts` owns three-valued host pressure classification and host observation. The process port exposes cached `readHostPressure`, async `refreshHostPressure`, and `stopHostPressure`; real Runtime binds the platform, while simulation injects observations. Thresholds, cache bounds, probe cancellation, and how admission uses the disposition are in [Pressure-paused admission](./architecture.md#pressure-paused-admission).
+`infra/host-pressure.ts` owns host observation and per-launch pressure policy parsing and evaluation. The process port exposes cached `readHostPressure`, asynchronous `refreshHostPressure`, and `stopHostPressure`. The real Runtime binds the platform, and simulation injects observations. See [Pressure-paused admission](./architecture.md#pressure-paused-admission) for thresholds, cache bounds, and queue behavior.
 
 ## Journal
 
