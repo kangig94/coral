@@ -1,4 +1,13 @@
-import type { HostPressure } from '../../infra/host-pressure.js';
+import {
+  assessHostPressure,
+  HOST_PRESSURE_MODE_ENV,
+  HOST_PRESSURE_IO_THRESHOLD_ENV,
+  parseHostPressurePolicy,
+  type HostPressure,
+  type HostPressureObservation,
+  type HostPressurePolicy,
+} from '../../infra/host-pressure.js';
+import { backendLog } from '../../infra/backend-log.js';
 import { hostFailureDomainName } from '../../infra/failure-domain.js';
 import { parseCustodyProcessTicket } from '../../infra/custody-process-ticket.js';
 import { raceObserved } from '../../infra/promise-signal.js';
@@ -72,6 +81,8 @@ type QueuedLaunchEntry = {
   provider: string;
   executionOwner: ExecutionOwner;
   targetHolder: PermitHolder;
+  pressurePolicy: HostPressurePolicy;
+  pressureReason: string | undefined;
   promise: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
@@ -193,11 +204,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
   private readonly reclaimedLaunches = new Map<string, LaunchPermitReclamationDiagnostic>();
   private readonly launchReclamationOracles = new Map<ReclaimablePermitHolderKind, LaunchReclamationOracle>();
   private readonly internalAbortRegistry: AbortRegistry;
-  private readonly poolPressure: Record<LaunchPool, HostPressure> = {
-    default: { kind: 'unobservable', reason: 'not sampled' },
-    discuss: { kind: 'unobservable', reason: 'not sampled' },
-    curate: { kind: 'unobservable', reason: 'not sampled' },
-  };
+  private readonly bootPressurePolicy: HostPressurePolicy;
   private pressureTimer: TimerHandle | null = null;
   private pressureRefreshPending = false;
   private shutdownRequested = false;
@@ -216,6 +223,14 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
 
   constructor(options: { runtime: Runtime }) {
     this.runtime = options.runtime;
+    const mode = this.runtime.env.get(HOST_PRESSURE_MODE_ENV);
+    this.bootPressurePolicy = parseHostPressurePolicy({
+      [HOST_PRESSURE_MODE_ENV]: mode,
+      [HOST_PRESSURE_IO_THRESHOLD_ENV]: this.runtime.env.get(HOST_PRESSURE_IO_THRESHOLD_ENV),
+    });
+    if (mode !== undefined && mode !== 'observe' && mode !== 'ignore') {
+      backendLog.warn('Invalid CORAL_HOST_PRESSURE; expected "observe" or "ignore". Using "observe".');
+    }
     this.internalAbortRegistry = new AbortRegistry();
   }
 
@@ -348,6 +363,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     executionOwner: ExecutionOwner,
     pool: LaunchPool,
     acceptedWork = false,
+    pressurePolicy = this.bootPressurePolicy,
   ): AdmissionResult {
     if (this.shutdownRequested) throw new Error(SHUTDOWN_LAUNCH_REJECTED_MESSAGE);
     if (this.successionPause !== null || this.successionWriterParkAttemptId !== null) {
@@ -358,7 +374,14 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     const queuedLaunches = this.getQueue(pool);
     this.rejectDuplicateReservation(jobId);
 
-    if (queuedLaunches.length === 0 && this.hasLaunchCapacity(pool)) {
+    if (queuedLaunches.length > 0) this.admitQueuedLaunches(pool);
+
+    const hasCapacity = activeLaunches.size < getActiveLimit(pool, this.runtime.env);
+    const pressureReason =
+      hasCapacity && this.observesPressure(pool, activeLaunches.size, pressurePolicy)
+        ? assessHostPressure(this.readAdmissionPressure(), pressurePolicy).holdReason
+        : undefined;
+    if (hasCapacity && pressureReason === undefined) {
       const permit = this.createPermit({
         reservationId: this.runtime.ids.uuid(),
         jobId,
@@ -367,6 +390,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
         holder: { kind: 'local-execution' },
       });
       activeLaunches.set(jobId, { permit, executionOwner });
+      if (queuedLaunches.length > 0) this.syncPressureTimer();
       return { type: 'immediate', permit };
     }
 
@@ -385,6 +409,8 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
       provider,
       executionOwner,
       targetHolder: { kind: 'local-execution' },
+      pressurePolicy,
+      pressureReason,
       promise,
       resolve,
       reject,
@@ -509,6 +535,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
       const position = state.queued.findIndex((entry) => entry.jobId === jobId);
       const queued = state.queued[position];
       if (queued !== undefined) {
+        const reason = state.active.size < getActiveLimit(pool, this.runtime.env) ? queued.pressureReason : undefined;
         return {
           kind: 'queued',
           reservationId: queued.reservationId,
@@ -516,7 +543,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
           provider: queued.provider,
           executionOwner: queued.executionOwner,
           position: position + 1,
-          ...(this.pressureReason(pool) === undefined ? {} : { reason: this.pressureReason(pool) }),
+          ...(reason === undefined ? {} : { reason }),
         };
       }
     }
@@ -762,7 +789,13 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     return heldPermit;
   }
 
-  restoreQueuedLaunch(jobId: string, provider: string, executionOwner: ExecutionOwner, pool: LaunchPool): QueuedHandle {
+  restoreQueuedLaunch(
+    jobId: string,
+    provider: string,
+    executionOwner: ExecutionOwner,
+    pool: LaunchPool,
+    pressurePolicy = this.bootPressurePolicy,
+  ): QueuedHandle {
     this.rejectDuplicateReservation(jobId);
     const queuedLaunches = this.getQueue(pool);
 
@@ -779,6 +812,8 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
       provider,
       executionOwner,
       targetHolder: { kind: 'recovery' },
+      pressurePolicy,
+      pressureReason: undefined,
       promise,
       resolve,
       reject,
@@ -1340,34 +1375,29 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     }
   }
 
-  private hasLaunchCapacity(pool: LaunchPool, pressure?: HostPressure): boolean {
-    const active = this.getActiveMap(pool).size;
-    if (active >= getActiveLimit(pool, this.runtime.env)) return false;
-    if (pool === 'curate' || active === 0) return true;
-    this.poolPressure[pool] = pressure ?? this.readAdmissionPressure();
-    return this.poolPressure[pool].kind !== 'pressured';
+  private observesPressure(pool: LaunchPool, active: number, policy: HostPressurePolicy): boolean {
+    return pool !== 'curate' && active > 0 && policy.kind === 'observe';
   }
 
-  private readAdmissionPressure(): HostPressure {
+  private readAdmissionPressure(): HostPressureObservation {
     void this.runtime.process.refreshHostPressure();
     return this.runtime.process.readHostPressure();
   }
 
-  private pressureReason(pool: LaunchPool): string | undefined {
-    const pressure = this.poolPressure[pool];
-    if (pool === 'curate' || this.getActiveMap(pool).size === 0 || pressure.kind !== 'pressured') return undefined;
-    return `pressure: ${pressure.signal} ${pressure.reading}`;
+  hostPressureStatus(): HostPressure {
+    return assessHostPressure(this.runtime.process.readHostPressure(), this.bootPressurePolicy).status;
+  }
+
+  queuePressureReason(pool: LaunchPool = 'default'): string | undefined {
+    const { active, queued } = this.getPoolState(pool);
+    if (active.size >= getActiveLimit(pool, this.runtime.env)) return undefined;
+    return queued.find((entry) => entry.pressureReason !== undefined)?.pressureReason;
   }
 
   private syncPressureTimer(): void {
     const paused =
       !this.shutdownRequested &&
-      (['default', 'discuss'] as const).some(
-        (pool) =>
-          this.getQueue(pool).length > 0 &&
-          this.pressureReason(pool) !== undefined &&
-          this.getActiveMap(pool).size < getActiveLimit(pool, this.runtime.env),
-      );
+      (['default', 'discuss'] as const).some((pool) => this.queuePressureReason(pool) !== undefined);
     if (!paused && this.pressureTimer !== null) {
       this.runtime.time.clearTimeout(this.pressureTimer);
       this.pressureTimer = null;
@@ -1474,36 +1504,36 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     }
   }
 
-  private admitQueuedLaunches(pool: LaunchPool, pressure?: HostPressure): boolean {
+  private admitQueuedLaunches(pool: LaunchPool, pressure?: HostPressureObservation): boolean {
+    const { queued, active } = this.getPoolState(pool);
+    const limit = getActiveLimit(pool, this.runtime.env);
     let admitted = false;
-    if (!this.shutdownRequested) {
-      while (this.getQueue(pool).length > 0 && this.getActiveMap(pool).size < getActiveLimit(pool, this.runtime.env)) {
-        if (pool !== 'curate' && this.getActiveMap(pool).size > 0) pressure ??= this.readAdmissionPressure();
-        if (!this.admitQueueHead(pool, pressure)) break;
-        admitted = true;
+    let index = 0;
+    while (!this.shutdownRequested && index < queued.length && active.size < limit) {
+      const entry = queued[index];
+      entry.pressureReason = this.observesPressure(pool, active.size, entry.pressurePolicy)
+        ? assessHostPressure((pressure ??= this.readAdmissionPressure()), entry.pressurePolicy).holdReason
+        : undefined;
+      if (entry.pressureReason !== undefined) {
+        index++;
+        continue;
       }
+      queued.splice(index, 1);
+      this.rejectDuplicateReservation(entry.jobId);
+      const permit = this.createPermit({
+        reservationId: entry.reservationId,
+        jobId: entry.jobId,
+        pool,
+        provider: entry.provider,
+        holder: { kind: 'queue-handoff' },
+      });
+      active.set(entry.jobId, { permit, executionOwner: entry.executionOwner });
+      entry.admittedPermit = permit;
+      entry.resolve();
+      admitted = true;
     }
     this.syncPressureTimer();
     return admitted;
-  }
-
-  private admitQueueHead(pool: LaunchPool, pressure?: HostPressure): boolean {
-    const queue = this.getQueue(pool);
-    const head = queue[0];
-    if (!head || !this.hasLaunchCapacity(pool, pressure)) return false;
-    queue.shift();
-    this.rejectDuplicateReservation(head.jobId);
-    const permit = this.createPermit({
-      reservationId: head.reservationId,
-      jobId: head.jobId,
-      pool,
-      provider: head.provider,
-      holder: { kind: 'queue-handoff' },
-    });
-    this.getActiveMap(pool).set(head.jobId, { permit, executionOwner: head.executionOwner });
-    head.admittedPermit = permit;
-    head.resolve();
-    return true;
   }
 
   private drainQueuedLaunches(message: string): void {

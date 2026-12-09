@@ -11,7 +11,7 @@ import type * as ReadStoreMod from '#src/cli/read-store.js';
 import { registerSessionCommands } from '#src/cli/commands/session.js';
 import { assertCommandClassCoverage, classifyCommand } from '#src/cli/classify.js';
 import { createBuiltInProviderRegistry } from '#src/providers/bootstrap.js';
-import type { JobsListResponse } from '#src/jobs/records.js';
+import type { JobDetailResponse, JobsListResponse } from '#src/jobs/records.js';
 import { selectWaitSnapshot } from '#tests/helpers/wait-progress.js';
 import { admitted, testSession } from '#tests/helpers/wait-session.js';
 import type { JobSendOutcome } from '#src/jobs/send.js';
@@ -24,6 +24,7 @@ import { followJobs } from '#src/cli/follow.js';
 const client = vi.hoisted(() => ({
   listJobs: vi.fn<() => Promise<JobsListResponse>>(async () => ({ jobs: [] })),
   abortJobs: vi.fn(async () => ({ aborted: ['a'], notFound: [] })),
+  detailJob: vi.fn<(jobId: string) => Promise<JobDetailResponse>>(),
   snapshotJobsWait: vi.fn(),
   subscribeJobsWait: vi.fn(),
   sendJob: vi.fn<() => Promise<CliJobSendOutcome>>(async () => ({ state: 'delivered' })),
@@ -130,6 +131,26 @@ it.each(
   expect(client.workflow).not.toHaveBeenCalled();
   expect(client.sendJob).not.toHaveBeenCalled();
 });
+
+it.each([undefined, 'host I/O pressure full avg10=34.05 ≥ 10 (default)'])(
+  'renders queued jobs detail with optional reason %s',
+  async (queuePressureReason) => {
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const { detail } = admitted('held', [], false);
+    client.detailJob.mockResolvedValueOnce({
+      ...detail,
+      status: { ...detail.status, phase: 'queued', execution: 1 },
+      readiness: 'queued',
+      ...(queuePressureReason === undefined ? {} : { queuePressureReason }),
+    });
+    await program().parseAsync(['jobs', 'detail', 'held'], { from: 'user' });
+    expect(client.detailJob).toHaveBeenCalledWith('held');
+    const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+    expect(output).toContain('Readiness: queued');
+    if (queuePressureReason === undefined) expect(output).not.toContain('Waiting for:');
+    else expect(output).toContain(`Readiness: queued\nWaiting for: ${queuePressureReason}`);
+  },
+);
 
 it('prints jobs help without querying or mutating jobs', async () => {
   const root = program();

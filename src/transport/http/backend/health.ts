@@ -21,7 +21,11 @@ import {
 import { isSerializedCoralSetupError, type SerializedCoralSetupError } from '../../../runtime/errors.js';
 import { providerProxySetEnforcerObservationsSchema } from '../../../provider-proxy/containment-proof-contract.js';
 import { decodeProviderProxySetAddress } from '../../../provider-proxy/set-address.js';
-import { launchPermitDiagnosticsSchema, type LaunchPermitDiagnostics } from '../../server-ports.js';
+import {
+  launchPermitDiagnosticsSchema,
+  queuePressureHoldsSchema,
+  type LaunchPermitDiagnostics,
+} from '../../server-ports.js';
 import {
   PROVIDER_PROXY_SET_OPERATOR_DISPOSITIONS,
   PROVIDER_PROXY_SET_OPERATOR_DISPOSITION_CAUSES,
@@ -142,6 +146,7 @@ export interface BackendHealth {
   activeJobs: number;
   inflightRequests: number;
   queueDepth: number;
+  queuePressureHolds?: z.infer<typeof queuePressureHoldsSchema>;
   textProjectionState: TextProjectionHealthState;
   resources?: {
     rssBytes: number;
@@ -937,10 +942,12 @@ export function parseBackendHealth(value: unknown): BackendHealthParseResult | n
     successionProblem: rawSuccessionProblem,
     launchStatus: rawLaunchStatus,
     retention: rawRetention,
+    queuePressureHolds: rawQueuePressureHolds,
     ...reported
   } = value;
   const succession = rawSuccession === undefined ? null : parseVisibleUpgradeIntent(rawSuccession);
   const retention = retentionRunStatusSchema.safeParse(rawRetention);
+  const queuePressureHolds = queuePressureHoldsSchema.safeParse(rawQueuePressureHolds);
   const successionProblem =
     rawSuccessionProblem === 'unreadable' ||
     rawSuccessionProblem === 'corrupt' ||
@@ -951,6 +958,7 @@ export function parseBackendHealth(value: unknown): BackendHealthParseResult | n
   return {
     health: {
       ...reported,
+      ...(queuePressureHolds.success ? { queuePressureHolds: queuePressureHolds.data } : {}),
       launchStatus: parseLaunchStatus(rawLaunchStatus),
       ...(retention.success ? { retention: retention.data } : {}),
       ...(diagnostics === null ? {} : { diagnostics: diagnostics.diagnostics }),

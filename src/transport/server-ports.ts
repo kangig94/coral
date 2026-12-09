@@ -135,6 +135,7 @@ const launchPermitHolderSchema = z.discriminatedUnion('kind', [
 ]);
 
 const launchPoolSchema = z.enum(['default', 'discuss', 'curate']);
+export const queuePressureHoldsSchema = z.array(z.object({ pool: launchPoolSchema, reason: z.string() })).min(1);
 const launchJobReclamationEvidenceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('job-absent') }).strict(),
   z.object({ kind: z.literal('job-terminal'), phase: z.enum(['completed', 'error', 'aborted']) }).strict(),
@@ -402,6 +403,7 @@ export type HealthSnapshot = {
   activeJobs: number;
   liveDiscuss: number;
   queueDepth: number;
+  queuePressureHolds?: z.infer<typeof queuePressureHoldsSchema>;
   inflightRequests: number;
   textProjectionState: TextProjectionHealthState;
   resources?: {

@@ -364,7 +364,6 @@ export function createRealRuntime(flavor: BuildFlavor, opts?: CreateRealRuntimeO
 
   const runtimeProcess = createRealProcessPort({
     capturedEnv,
-    env,
     time,
     durable,
     buildSpawnEnv,
@@ -933,7 +932,6 @@ function spawnDurableWrapper(
 
 function createRealProcessPort({
   capturedEnv,
-  env,
   time,
   durable,
   buildSpawnEnv,
@@ -941,14 +939,13 @@ function createRealProcessPort({
   observeRecordedProcessAsync,
 }: {
   capturedEnv: CapturedEnvState;
-  env: Pick<EnvPort, 'get'>;
   time: TimePort;
   durable: DurableExecutionTransport;
   buildSpawnEnv: (envAdditions?: Record<string, string>) => Record<string, string>;
   resolveExecEnv: (options?: RuntimeExecOptions) => Record<string, string>;
   observeRecordedProcessAsync: ReturnType<typeof createAsyncRecordedProcessObserver>;
 }): ProcessPort {
-  const pressure = createHostPressureMonitor(capturedEnv.platform, time, env);
+  const pressure = createHostPressureMonitor(capturedEnv.platform, time);
   const runtimeProcess = {
     readHostPressure: pressure.read,
     refreshHostPressure: pressure.refresh,

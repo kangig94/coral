@@ -59,6 +59,26 @@ describe('/health typed shape (AC10a)', () => {
     expect(unavailable?.health.diagnostics).not.toHaveProperty('coordinatorLogPath');
   });
 
+  it('renders each pool hold and tolerates absent or unreadable queue pressure holds', () => {
+    const defaultReason = 'host I/O pressure full avg10=34.05 ≥ 10 (default)';
+    const discussReason = 'host I/O pressure full avg10=34.05 ≥ 20 (CORAL_HOST_PRESSURE_IO_THRESHOLD)';
+    const queuePressureHolds = [
+      { pool: 'default', reason: defaultReason },
+      { pool: 'discuss', reason: discussReason },
+    ];
+    const parsed = parseBackendHealth({ ...HEALTHY_BASE, queueDepth: 5, queuePressureHolds })!;
+    expect(formatBackendStatus(statusFromParsedHealth(parsed), { kind: 'absent' }, null)).toContain(
+      `Queue depth: 5\n  Waiting for: ${defaultReason}\n  Waiting for (discuss): ${discussReason}`,
+    );
+    for (const input of [HEALTHY_BASE, { ...HEALTHY_BASE, queuePressureHolds: 42 }]) {
+      const legacy = parseBackendHealth(input)!;
+      expect(legacy.health).not.toHaveProperty('queuePressureHolds');
+      expect(formatBackendStatus(statusFromParsedHealth(legacy), { kind: 'absent' }, null)).not.toContain(
+        'Waiting for',
+      );
+    }
+  });
+
   it('accepts an older payload without a shutdown projection', () => {
     const parsed = parseBackendHealth(HEALTHY_BASE);
     expect(parsed?.health).toMatchObject(HEALTHY_BASE);

@@ -1,6 +1,7 @@
 import { createDeferred } from '#tools/testing/deferred.js';
 import type { LaunchPermit } from '#src/jobs/contracts/admission.js';
-import type { HostPressure } from '#src/infra/host-pressure.js';
+import { parseHostPressurePolicy, type HostPressureObservation } from '#src/infra/host-pressure.js';
+import { buildControllerEnv } from '#src/transport/invocation-context.js';
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -31,11 +32,15 @@ afterEach(() => {
   for (const root of runtimeRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+function ioPressure(value: number, reading = String(value)): HostPressureObservation {
+  return [{ kind: 'psi', signal: 'io', value, reading: `full avg10=${reading}` }];
+}
+
 function createAdmissionRuntime(): Runtime {
   const baseDir = mkdtempSync(join(tmpdir(), 'coral-launch-admission-'));
   runtimeRoots.push(baseDir);
   const runtime = createRealRuntime('prod', { baseDir });
-  runtime.process.readHostPressure = () => ({ kind: 'calm' });
+  runtime.process.readHostPressure = () => [];
   runtime.process.refreshHostPressure = async () => {};
   runtime.process.stopHostPressure = async () => {};
   return runtime;
@@ -629,21 +634,28 @@ describe('pressure-paused admission', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  function pressureFixture() {
+  function pressureFixture(bootEnv: Record<string, string> = {}) {
     const base = createAdmissionRuntime();
-    const readHostPressure = vi.fn<Runtime['process']['readHostPressure']>(() => ({
-      kind: 'pressured',
-      signal: 'io',
-      reading: 'full avg10=12.00',
-    }));
+    const readHostPressure = vi.fn<Runtime['process']['readHostPressure']>(() => ioPressure(12, '12.00'));
     const runtime: Runtime = {
       ...base,
       process: { ...base.process, readHostPressure },
-      env: { ...base.env, get: (key) => (key.endsWith('MAX_WORKERS') ? '3' : base.env.get(key)) },
+      env: { ...base.env, get: (key) => (key.endsWith('MAX_WORKERS') ? '3' : bootEnv[key]) },
     };
     const coordinator = new LaunchCoordinator({ runtime });
-    const launch = (id: string, pool: 'default' | 'discuss' | 'curate' = 'default') =>
-      coordinator.requestLaunch(id, 'codex', providerOwner(id), pool);
+    const launch = (
+      id: string,
+      pool: 'default' | 'discuss' | 'curate' = 'default',
+      coralEnv?: Record<string, string>,
+    ) =>
+      coordinator.requestLaunch(
+        id,
+        'codex',
+        providerOwner(id),
+        pool,
+        false,
+        parseHostPressurePolicy(buildControllerEnv({ coralEnv }, bootEnv)),
+      );
     return { coordinator, launch, readHostPressure };
   }
 
@@ -655,7 +667,9 @@ describe('pressure-paused admission', () => {
       const second = launch('second', pool);
       expect(first).toMatchObject({ type: 'immediate' });
       expect(second).toMatchObject({ type: 'queued' });
-      expect(coordinator.reservationFor('second')).toMatchObject({ reason: 'pressure: io full avg10=12.00' });
+      expect(coordinator.reservationFor('second')).toMatchObject({
+        reason: 'host I/O pressure full avg10=12.00 ≥ 10 (default)',
+      });
       expect(vi.getTimerCount()).toBe(1);
       if (first === 'queue_full' || first.type !== 'immediate' || second === 'queue_full' || second.type !== 'queued')
         throw new Error('Expected pressure queue');
@@ -665,21 +679,96 @@ describe('pressure-paused admission', () => {
     },
   );
 
-  it('admits queued heads on the five-second calm recheck and clears the timer', async () => {
+  it('applies each forwarded threshold as new launches arrive', () => {
+    const { coordinator, launch, readHostPressure } = pressureFixture();
+    readHostPressure.mockReturnValue(ioPressure(34.05));
+    expect(launch('first')).toMatchObject({ type: 'immediate' });
+    expect(launch('strict', 'default', { CORAL_HOST_PRESSURE_IO_THRESHOLD: '20' })).toMatchObject({ type: 'queued' });
+    expect(launch('relaxed', 'default', { CORAL_HOST_PRESSURE_IO_THRESHOLD: '40' })).toMatchObject({
+      type: 'immediate',
+    });
+    expect(coordinator.getActiveJobIds()).toEqual(['first', 'relaxed']);
+    expect(coordinator.queuePressureReason()).toBe(
+      'host I/O pressure full avg10=34.05 ≥ 20 (CORAL_HOST_PRESSURE_IO_THRESHOLD)',
+    );
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('admits the first eligible queued launch after a release despite a stricter head', async () => {
+    const { coordinator, launch, readHostPressure } = pressureFixture();
+    readHostPressure.mockReturnValue([]);
+    const first = launch('first');
+    launch('second');
+    launch('third');
+    const strict = launch('strict', 'default', { CORAL_HOST_PRESSURE_IO_THRESHOLD: '25' });
+    const relaxed = launch('relaxed', 'default', { CORAL_HOST_PRESSURE_IO_THRESHOLD: '40' });
+    const later = launch('later', 'default', { CORAL_HOST_PRESSURE: 'ignore' });
+    if (first === 'queue_full' || first.type !== 'immediate' || relaxed === 'queue_full' || relaxed.type !== 'queued')
+      throw new Error('Expected a full worker pool with a queued launch');
+    expect(strict).toMatchObject({ type: 'queued' });
+    expect(later).toMatchObject({ type: 'queued' });
+    readHostPressure.mockReturnValue(ioPressure(34.05));
+    expect(coordinator.releaseLaunch(first.permit)).toMatchObject({ kind: 'released', admittedNext: true });
+    expect(await relaxed.waitForPermit()).toMatchObject({ jobId: 'relaxed' });
+    expect(coordinator.reservationFor('strict')).toMatchObject({ kind: 'queued', position: 1 });
+    expect(coordinator.reservationFor('later')).toMatchObject({ kind: 'queued', position: 2 });
+  });
+
+  it('bypasses PSI for a launch that forwards ignore', () => {
+    const { launch, readHostPressure } = pressureFixture();
+    launch('first');
+    expect(launch('ignored', 'default', { CORAL_HOST_PRESSURE: 'ignore' })).toMatchObject({ type: 'immediate' });
+    expect(readHostPressure).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses boot ignore for an older caller and observes for an authoritative empty map', () => {
+    const { coordinator, launch, readHostPressure } = pressureFixture({ CORAL_HOST_PRESSURE: 'ignore' });
+    launch('first');
+    expect(launch('legacy')).toMatchObject({ type: 'immediate' });
+    expect(readHostPressure).not.toHaveBeenCalled();
+    expect(launch('current', 'default', {})).toMatchObject({ type: 'queued' });
+    expect(coordinator.queuePressureReason()).toBe('host I/O pressure full avg10=12.00 ≥ 10 (default)');
+    expect(readHostPressure).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('reports the default I/O threshold when the forwarded setting is invalid', () => {
+    const { coordinator, launch } = pressureFixture();
+    launch('first');
+    expect(launch('invalid', 'default', { CORAL_HOST_PRESSURE_IO_THRESHOLD: 'Infinity' })).toMatchObject({
+      type: 'queued',
+    });
+    expect(coordinator.reservationFor('invalid')).toMatchObject({
+      reason:
+        'host I/O pressure full avg10=12.00 ≥ 10 (default) (invalid CORAL_HOST_PRESSURE_IO_THRESHOLD, using 10% for I/O)',
+    });
+  });
+
+  it('uses each queued threshold on the five-second recheck and stops after the last hold clears', async () => {
     const { coordinator, launch, readHostPressure } = pressureFixture();
     launch('first');
-    const second = launch('second');
-    const third = launch('third');
+    const second = launch('second', 'default', { CORAL_HOST_PRESSURE_IO_THRESHOLD: '11' });
+    const third = launch('third', 'default', { CORAL_HOST_PRESSURE_IO_THRESHOLD: '5' });
+    readHostPressure.mockReturnValue(ioPressure(11.5));
     await vi.advanceTimersByTimeAsync(5000);
     expect(coordinator.queueDepth()).toBe(2);
     expect(vi.getTimerCount()).toBe(1);
-    readHostPressure.mockReturnValue({ kind: 'calm' });
-    await vi.advanceTimersByTimeAsync(4999);
-    expect(coordinator.queueDepth()).toBe(2);
-    await vi.advanceTimersByTimeAsync(1);
+    expect(coordinator.queuePressureReason()).toBe(
+      'host I/O pressure full avg10=11.5 ≥ 11 (CORAL_HOST_PRESSURE_IO_THRESHOLD)',
+    );
+    readHostPressure.mockReturnValue(ioPressure(10.5));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(coordinator.getActiveJobIds()).toEqual(['first', 'second']);
+    expect(coordinator.queueDepth()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+    readHostPressure.mockReturnValue(ioPressure(4));
+    await vi.advanceTimersByTimeAsync(5000);
     expect(coordinator.queueDepth()).toBe(0);
-    expect(second).toMatchObject({ type: 'queued' });
-    expect(third).toMatchObject({ type: 'queued' });
+    if (second === 'queue_full' || second.type !== 'queued' || third === 'queue_full' || third.type !== 'queued')
+      throw new Error('Expected two queued launches');
+    expect(await second.waitForPermit()).toMatchObject({ jobId: 'second' });
+    expect(await third.waitForPermit()).toMatchObject({ jobId: 'third' });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -697,7 +786,7 @@ describe('pressure-paused admission', () => {
     );
     try {
       expect(launch('discuss-active', 'discuss')).toMatchObject({ type: 'immediate' });
-      readHostPressure.mockReturnValue({ kind: 'calm' });
+      readHostPressure.mockReturnValue([]);
       expect(launch('discuss-second', 'discuss')).toMatchObject({ type: 'immediate' });
       expect(launch('discuss-third', 'discuss')).toMatchObject({ type: 'immediate' });
       expect(launch('discuss-held', 'discuss')).toMatchObject({ type: 'queued' });
@@ -721,7 +810,7 @@ describe('pressure-paused admission', () => {
     async (kind) => {
       const runtime = createAdmissionRuntime();
       runtime.env.get = (key) => (key.endsWith('MAX_WORKERS') ? '3' : undefined);
-      let cache: HostPressure = { kind: 'pressured', signal: 'io', reading: 'full avg10=12' };
+      let cache: HostPressureObservation = ioPressure(12);
       const read = vi.fn(() => cache);
       runtime.process.readHostPressure = read;
       const coordinator = new LaunchCoordinator({ runtime });
@@ -748,7 +837,7 @@ describe('pressure-paused admission', () => {
       try {
         expect(vi.getTimerCount()).toBe(1);
         await vi.advanceTimersByTimeAsync(4999);
-        cache = { kind: 'unobservable', reason: 'pressure observation stale' };
+        cache = [{ kind: 'unobservable', reason: 'pressure observation stale' }];
         await vi.advanceTimersByTimeAsync(1);
         expect(refreshPressure).toHaveBeenCalledOnce();
         expect(admitted).toEqual([]);
@@ -756,7 +845,7 @@ describe('pressure-paused admission', () => {
         expect(coordinator.queueDepth('default')).toBe(1);
         expect(coordinator.queueDepth('discuss')).toBe(1);
         expect(vi.getTimerCount()).toBe(0);
-        cache = kind === 'pressured' ? { kind, signal: 'io', reading: 'full avg10=12' } : { kind };
+        cache = kind === 'pressured' ? ioPressure(12) : [];
         refresh.resolve();
         await vi.advanceTimersByTimeAsync(0);
         if (kind === 'pressured') {
@@ -794,7 +883,7 @@ describe('pressure-paused admission', () => {
     const { launch, readHostPressure } = pressureFixture();
     expect(launch('c1', 'curate')).toMatchObject({ type: 'immediate' });
     expect(launch('c2', 'curate')).toMatchObject({ type: 'queued' });
-    readHostPressure.mockReturnValue({ kind: 'unobservable', reason: 'missing' });
+    readHostPressure.mockReturnValue([{ kind: 'unobservable', reason: 'missing' }]);
     expect(launch('first')).toMatchObject({ type: 'immediate' });
     expect(launch('second')).toMatchObject({ type: 'immediate' });
     expect(vi.getTimerCount()).toBe(0);
@@ -833,11 +922,7 @@ describe('queue reconsideration after pressure changes', () => {
   )('fills FIFO capacity on $path after pressure becomes $kind', async ({ path, kind }) => {
     const runtime = createAdmissionRuntime();
     runtime.env.get = (key) => (key.endsWith('MAX_WORKERS') ? '4' : undefined);
-    let pressure: HostPressure = {
-      kind: 'pressured',
-      signal: 'io',
-      reading: 'full avg10=12',
-    };
+    let pressure = ioPressure(12);
     runtime.process.readHostPressure = () => pressure;
     const coordinator = new LaunchCoordinator({ runtime });
     const first = coordinator.requestLaunch('first', 'codex', providerOwner('first'), 'default');
@@ -851,7 +936,7 @@ describe('queue reconsideration after pressure changes', () => {
         resolvedOrder.push(permit.jobId);
       });
     });
-    pressure = kind === 'calm' ? { kind } : { kind, reason: 'stale' };
+    pressure = kind === 'calm' ? [] : [{ kind, reason: 'stale' }];
     if (path === 'release') expect(coordinator.releaseLaunch(first.permit).kind).toBe('released');
     if (path === 'reclaim') {
       coordinator.connectLaunchReclamationOracle('local-execution', () => ({ kind: 'job-absent' }));
@@ -871,7 +956,7 @@ describe('queue reconsideration after pressure changes', () => {
   it.each(['default', 'discuss'] as const)('admits FIFO heads one slot at a time in %s', async (pool) => {
     const runtime = createAdmissionRuntime();
     let limit = '4';
-    let pressure: HostPressure = { kind: 'pressured', signal: 'io', reading: 'full avg10=12' };
+    let pressure: HostPressureObservation = ioPressure(12);
     runtime.env.get = (key) => (key.endsWith('MAX_WORKERS') ? limit : undefined);
     runtime.process.readHostPressure = () => pressure;
     const coordinator = new LaunchCoordinator({ runtime });
@@ -886,7 +971,7 @@ describe('queue reconsideration after pressure changes', () => {
     });
     if (first === 'queue_full' || first.type !== 'immediate') throw new Error('Expected first permit');
     limit = '1';
-    pressure = { kind: 'calm' };
+    pressure = [];
     let active = first.permit;
     for (let index = 0; index < 3; index++) {
       expect(coordinator.releaseLaunch(active).kind).toBe('released');
@@ -904,14 +989,14 @@ describe('queue reconsideration after pressure changes', () => {
 
   it('reconsiders a restored queue head and preserves the floor of one', async () => {
     const runtime = createAdmissionRuntime();
-    runtime.process.readHostPressure = () => ({ kind: 'pressured', signal: 'io', reading: 'full avg10=12' });
+    runtime.process.readHostPressure = () => ioPressure(12);
     const coordinator = new LaunchCoordinator({ runtime });
     const first = coordinator.restoreQueuedLaunch('first', 'codex', providerOwner('first'), 'default');
     expect(await first.waitForPermit()).toMatchObject({ jobId: 'first' });
     const second = coordinator.restoreQueuedLaunch('second', 'codex', providerOwner('second'), 'default');
     expect(coordinator.queueDepth()).toBe(1);
     expect(vi.getTimerCount()).toBe(1);
-    runtime.process.readHostPressure = () => ({ kind: 'calm' });
+    runtime.process.readHostPressure = () => [];
     const third = coordinator.restoreQueuedLaunch('third', 'codex', providerOwner('third'), 'default');
     expect(await second.waitForPermit()).toMatchObject({ jobId: 'second' });
     expect(await third.waitForPermit()).toMatchObject({ jobId: 'third' });
@@ -932,7 +1017,7 @@ describe('queue reconsideration after pressure changes', () => {
 
   it('stops an in-flight refresh on shutdown and ignores its late completion', async () => {
     const runtime = createAdmissionRuntime();
-    runtime.process.readHostPressure = () => ({ kind: 'pressured', signal: 'io', reading: 'full avg10=12' });
+    runtime.process.readHostPressure = () => ioPressure(12);
     const stop = vi.spyOn(runtime.process, 'stopHostPressure');
     const coordinator = new LaunchCoordinator({ runtime });
     coordinator.requestLaunch('first', 'codex', providerOwner('first'), 'default');

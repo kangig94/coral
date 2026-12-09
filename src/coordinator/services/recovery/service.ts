@@ -1,3 +1,4 @@
+import { parseHostPressurePolicy } from '../../../infra/host-pressure.js';
 import type { FailureDomainContainment } from '../../../infra/failure-domain.js';
 import {
   createFailureDomainContainmentObservation,
@@ -373,6 +374,7 @@ export class RecoveryService {
         launchRecord.provider,
         launchRecord.owner,
         pool,
+        parseHostPressurePolicy(launchRecord.request.coralEnv),
       );
       this.deps.progressStore.rebindNamespace(jobId, this.deps.backendNamespace, this.deps.bundleHash);
 

@@ -287,14 +287,14 @@ beforeAll(async () => {
             runtime: {
               storage: fs, paths: {coral:{coordinator:{runDir:process.env.TEST_RUN_DIR}}},
               env: {get:() => undefined, platform:() => process.platform},
-              process: {readHostPressure:() => ({kind:'unobservable',reason:'fixture'}),failureDomainRoot:null,readRecentFailureDomainRefusals:() => []},
+              process: {failureDomainRoot:null,readRecentFailureDomainRefusals:() => []},
             },
             world: {
               identity: {version:'test',bundleHash:'test',flavor:'dev',namespace:'test',instanceId:'test',now:() => 0},
               backendPid: process.pid, coralEnvSnapshot: {}, storeServicesRef: {tryGet:() => null},
               idleTimer: {isDraining:false,inflightRequests:0}, providerProxyLifecycleRef: {get:() => null},
               discussRegistry: {contexts:new Map()},
-              launchCoordinator: {active:0,queueDepth:() => 0,activeLaunchPermits:() => [],launchReleaseDiagnostics:() => [],launchReclamationDiagnostics:() => []},
+              launchCoordinator: {active:0,queueDepth:() => 0,queuePressureReason:() => undefined,hostPressureStatus:() => ({kind:'unobservable',reason:'fixture'}),activeLaunchPermits:() => [],launchReleaseDiagnostics:() => [],launchReclamationDiagnostics:() => []},
             },
             options: {}, runtimeState: {getLifecycle:() => 'starting',getStartedAt:() => 0,components:{list:() => []}},
             lifecycleController:() => null,strictHealthIdentity:{ok:false},strictHealthBundleDir:null,readSelfIncarnation:() => null,

@@ -42,7 +42,14 @@ export function createCoordinatorRequestPorts(input: {
   } = input;
   const { runtime, world, state, jobLocationIndex, currentJobEpochKey, getProgressStore } = core;
   const { services, control, discuss } = execution;
-  const activeJobDetail = (jobId: string) => getProgressStore().loadJobDetailResponse(jobId);
+  const activeJobDetail = (jobId: string) => {
+    const detail = getProgressStore().loadJobDetailResponse(jobId);
+    if (detail?.readiness !== 'queued') return detail;
+    const reservation = world.launchCoordinator.reservationFor(jobId);
+    return reservation?.kind === 'queued' && reservation.reason !== undefined
+      ? { ...detail, queuePressureReason: reservation.reason }
+      : detail;
+  };
   const jobAddressing = new JobAddressing(
     jobLocationIndex.readOnlyView(),
     {

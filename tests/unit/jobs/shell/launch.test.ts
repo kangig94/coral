@@ -125,7 +125,7 @@ function fixture(options: { route?: AppServerProxyRoute; durableSpawner?: Provid
     orchestrator,
     execute,
     completed: completed.promise,
-    launch: () =>
+    launch: (coralEnv: Record<string, string> = {}) =>
       orchestrator.launchExecution(
         provider,
         session,
@@ -134,7 +134,7 @@ function fixture(options: { route?: AppServerProxyRoute; durableSpawner?: Provid
           jobId: session.jobId,
           prompt: 'run',
           cwd: fixtureCanonicalWorkDir('/project'),
-          coralEnv: {},
+          coralEnv,
           bypassPermissions: false,
         },
         {
@@ -146,6 +146,27 @@ function fixture(options: { route?: AppServerProxyRoute; durableSpawner?: Provid
 }
 
 describe('LaunchOrchestrator', () => {
+  it('uses the launch request’s threshold before reserving a worker', async () => {
+    const f = fixture();
+    f.runtime.process.readHostPressure = () => [
+      { kind: 'psi', signal: 'io', value: 34.05, reading: 'full avg10=34.05' },
+    ];
+    f.admission.requestLaunch('busy-job', 'codex', { kind: 'provider-session', id: 'busy-job' }, 'default');
+    f.execute.mockImplementation(async function* () {
+      yield {
+        kind: 'terminal',
+        terminal: { content: 'result', outcome: { kind: 'completed' }, durationMs: 7 },
+        diagnostics: {},
+      };
+    });
+    try {
+      expect(await f.launch({ CORAL_HOST_PRESSURE_IO_THRESHOLD: '40' })).toMatchObject({ status: 'running' });
+      await f.completed;
+    } finally {
+      await f.admission.settlePendingLaunches();
+    }
+  });
+
   it.each([
     { outcome: 'provider failure', read: 'readStatus', error: new Error('original provider failure') },
     { outcome: 'failure duration', read: 'readLaunchProjection', error: new Error('original provider failure') },

@@ -153,7 +153,13 @@ it.each(['starting', 'kernel-ready', 'running'] as const)(
   async (phase) => {
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const program = new Command().exitOverride();
-    const getStatus = vi.fn(async () => ({ status: 'ok' as const, health: health(phase) }));
+    const snapshot = health(phase);
+    const pressureReason = 'host I/O pressure full avg10=34.05 ≥ 10 (default)';
+    if (phase === 'running') {
+      snapshot.queueDepth = 0;
+      snapshot.queuePressureHolds = [{ pool: 'discuss', reason: pressureReason }];
+    }
+    const getStatus = vi.fn(async () => ({ status: 'ok' as const, health: snapshot }));
     registerBackendCommands(program, {
       backendStatus: {
         inspectReadiness: () => ({ kind: 'no-legacy' }),
@@ -168,6 +174,7 @@ it.each(['starting', 'kernel-ready', 'running'] as const)(
     const output = stdout.mock.calls.map(([text]) => String(text)).join('');
     if (phase === 'running') {
       expect(output).not.toContain('retry in about 1 s');
+      expect(output).toContain(`Queue depth: 0\n  Waiting for (discuss): ${pressureReason}`);
     } else {
       expect(output).toContain('Backend starting');
       expect(output).toContain('Startup recovery is incomplete; retry in about 1 s.');

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createRealRuntime } from '#src/runtime/real.js';
 import { socketPathForRunDir } from '#src/infra/path/index.js';
 import { replacementServing } from '#src/coordinator-launch/health.js';
+import { LaunchCoordinator } from '#src/coordinator/live/admission.js';
 import { createCoordinatorHealthReader } from '#src/coordinator/composition/health-observation.js';
 import { providerOperationStartupStatusSchema } from '#src/transport/server-ports.js';
 import { randomUUID } from 'node:crypto';
@@ -65,13 +66,7 @@ it.each([
       backendPid: process.pid,
       idleTimer: { isDraining: false, inflightRequests: 0 },
       discussRegistry: { contexts: new Map() },
-      launchCoordinator: {
-        active: 0,
-        queueDepth: () => 0,
-        activeLaunchPermits: () => [],
-        launchReleaseDiagnostics: () => [],
-        launchReclamationDiagnostics: () => [],
-      },
+      launchCoordinator: new LaunchCoordinator({ runtime }),
       providerProxyLifecycleRef: {
         get: () => ({
           snapshot: () => ({
