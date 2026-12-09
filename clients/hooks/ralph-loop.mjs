@@ -23,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { claudeConfigDir, exitIfChildProcess, exitIfWrongFlavor, readStdin, readUserMessage, sweepStale, writeHookOutput } from './lib/hook-utils.mjs';
+import { claudeConfigDir, exitIfChildProcess, exitIfWrongFlavor, hostKind, readStdin, readUserMessage, sweepStale, writeHookOutput } from './lib/hook-utils.mjs';
 import { projectDirFromInput, projectTmpDir } from './lib/plugin-paths.mjs';
 import { RALPH_FIELD_RE, RALPH_MESSAGE_RE } from './lib/coral-skills.mjs';
 import { hasLiveWork } from './lib/live-work-registry.mjs';
@@ -108,8 +108,9 @@ try {
     endLoop(statePath, markerPath, stateDir);
   }
 
+  const transcriptPath = input.transcript_path ?? input.transcriptPath;
   const assistantText = extractAssistantText(input.last_assistant_message)
-    || readLastAssistantText(input.transcript_path);
+    || readLastAssistantText(transcriptPath, hostKind());
 
   const abortText = extractAbortText(assistantText);
   if (abortText && normalizeWhitespace(abortText) === ABORT_SENTINEL) {
@@ -126,7 +127,7 @@ try {
   // Defer the next iteration while any background work (subagent or backgrounded
   // Bash/Monitor) is still running; the loop resumes when its completion wakes the
   // session and this Stop reruns.
-  const liveWork = hasLiveWork(projectDir, sessionId, input.transcript_path);
+  const liveWork = hasLiveWork(projectDir, sessionId, transcriptPath);
   if (liveWork.live) {
     if (liveWork.notice) writeHookOutput({ systemMessage: `Ralph is deferring: ${liveWork.notice}` });
     process.exit(0);
@@ -261,15 +262,30 @@ function extractAssistantText(value) {
   return '';
 }
 
-function readLastAssistantText(transcriptPath) {
+function readLastAssistantText(transcriptPath, host) {
   const lines = readTranscriptTail(transcriptPath);
   if (!lines) return '';
 
+  let completedTurnId;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]?.trim();
     if (!line) continue;
     try {
       const entry = JSON.parse(line);
+      if (host === 'copilot') {
+        if (entry?.agentId != null) continue;
+        if (entry?.type === 'assistant.turn_start' || entry?.type === 'user.message') break;
+        if (entry?.type === 'assistant.turn_end') {
+          if (completedTurnId !== undefined || typeof entry.data?.turnId !== 'string' || entry.data.turnId === '') break;
+          completedTurnId = entry.data.turnId;
+        }
+        if (entry?.type === 'assistant.message' && completedTurnId !== undefined
+          && entry.data?.turnId === completedTurnId && entry.data.phase === 'final_answer') {
+          return extractAssistantText(entry.data.content);
+        }
+        continue;
+      }
+
       const message = entry?.message;
       if (message?.role !== 'assistant' && entry?.type !== 'assistant') continue;
       const text = extractAssistantText(message || entry);
