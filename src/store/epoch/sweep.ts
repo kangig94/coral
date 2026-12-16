@@ -1,8 +1,8 @@
+import { attemptExclusiveEpochLockSync } from './mint-lock.js';
 import { removeTreeNoFollowSync } from '../../infra/remove-tree.js';
 import { type StoragePort } from '../../infra/port-types.js';
 import { join } from 'node:path';
 import { type Runtime } from '../../runtime/ports.js';
-import { attemptExclusiveFileLockSync } from '../../infra/fs-lock.js';
 import { probeCoordinator } from '../../infra/backend-discovery.js';
 import { STORE_RESET_QUARANTINE_DIRECTORY } from '../reset-incident.js';
 import { auditSweepFailure } from './sweep-audit.js';
@@ -87,7 +87,7 @@ function removeWhileExclusivelyLocked(
   lockPath: string,
   targetPath: string,
 ): LockedRemoval {
-  const attempt = attemptExclusiveFileLockSync(lockPath);
+  const attempt = attemptExclusiveEpochLockSync(lockPath);
   if (attempt.kind === 'malformed') return removeAfterReapingRename(runtime, dbDir, targetPath);
   if (attempt.kind === 'unobservable') {
     auditSweepFailure(lockPath, attempt.cause);

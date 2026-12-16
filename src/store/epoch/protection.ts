@@ -1,9 +1,10 @@
+import { attemptExclusiveEpochLockSync } from './mint-lock.js';
 import { sameEpoch } from './identity.js';
 import { removeTreeNoFollowSync } from '../../infra/remove-tree.js';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 
-import { acquireSharedFileLockSync, attemptExclusiveFileLockSync } from '../../infra/fs-lock.js';
+import { acquireSharedFileLockSync } from '../../infra/fs-lock.js';
 import { inspectEpochKey, readEpochKey, readOrCreateEpochKey } from './key.js';
 import { observeStorePath } from '../path-observation.js';
 import type { ResolvedStoreEpoch } from './types.js';
@@ -389,7 +390,7 @@ export function removeClosedProtectedEpoch(
   if (protectedPresent && tombstonePresent) return 'failed';
   let release: (() => void) | null = null;
   if (protectedPresent) {
-    const attempt = attemptExclusiveFileLockSync(join(address.protectedPath, '.lock'));
+    const attempt = attemptExclusiveEpochLockSync(join(address.protectedPath, '.lock'));
     if (attempt.kind === 'contended') return 'locked';
     if (attempt.kind !== 'acquired') return 'failed';
     release = attempt.lease;
@@ -493,7 +494,7 @@ export function protectStoreEpoch(
     originalPath,
     protectedPath,
   });
-  const lease = attemptExclusiveFileLockSync(join(originalPath, '.lock'), openerDrainMs);
+  const lease = attemptExclusiveEpochLockSync(join(originalPath, '.lock'), openerDrainMs);
   if (lease.kind === 'contended') throw new StoreEpochOpenerHeldError(epochKey);
   if (lease.kind !== 'acquired')
     throw new Error(`Epoch ${epochKey} cannot be protected while its opener is ${lease.kind}.`);
@@ -523,7 +524,7 @@ export function restoreProtectedEpoch(runtime: Pick<Runtime, 'storage'>, storeRo
   ) {
     throw new Error('Retiring epoch cannot return to its canonical address.');
   }
-  const lock = attemptExclusiveFileLockSync(join(address.protectedPath, '.lock'), RESTORE_LOCK_WAIT_MS);
+  const lock = attemptExclusiveEpochLockSync(join(address.protectedPath, '.lock'), RESTORE_LOCK_WAIT_MS);
   if (lock.kind !== 'acquired') throw new Error(`Retiring epoch restoration is ${lock.kind}.`);
   try {
     runtime.storage.unlinkSync(addressPath(storeRoot, epochKey));

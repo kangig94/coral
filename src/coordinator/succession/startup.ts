@@ -1,6 +1,6 @@
+import { attemptExclusiveEpochLockSync } from '../../store/epoch/mint-lock.js';
 import type { BoundCoordinator } from '../handoff.js';
 import { readDiscoveryRecordDisposition } from '../../infra/backend-discovery.js';
-import { attemptExclusiveFileLockSync } from '../../infra/fs-lock.js';
 import { observeStoreEpochHolders } from '../../store/epoch/holder.js';
 import { provablyOtherEpoch, sameEpoch } from '../../store/epoch/identity.js';
 import { dirname, join } from 'node:path';
@@ -378,7 +378,7 @@ export function proveLegacyControllerAbsence(
   const path = storeEpochLockPath(epoch.storeRoot, epoch.epoch);
   try {
     const before = runtime.storage.lstatSync(path, { bigint: true });
-    const attempt = attemptExclusiveFileLockSync(path);
+    const attempt = attemptExclusiveEpochLockSync(path);
     if (attempt.kind !== 'acquired') return null;
     try {
       const after = runtime.storage.lstatSync(path, { bigint: true });

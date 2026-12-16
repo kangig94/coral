@@ -1,6 +1,7 @@
+import { attemptExclusiveEpochLockSync } from './mint-lock.js';
 import type { RecoveryObservation } from '../../recovery/phase-observation.js';
 import { type Runtime } from '../../runtime/ports.js';
-import { type FileLockLease, acquireSharedFileLockSync, attemptExclusiveFileLockSync } from '../../infra/fs-lock.js';
+import { type FileLockLease, acquireSharedFileLockSync } from '../../infra/fs-lock.js';
 import { type SuccessionWriterEntitlement } from '../succession-writer-generation.js';
 import { type Database } from '../db.js';
 import { observeStorePath } from '../path-observation.js';
@@ -204,7 +205,7 @@ function inspectStoreEpochHolder(runtime: Runtime, dbDir: string, entry: string)
   const owner = runtime.process.observeLiveness(holder.pid);
   const attempt =
     owner === 'absent' && holder.epoch !== null
-      ? attemptExclusiveFileLockSync(storeEpochLockPath(dbDir, holder.epoch))
+      ? attemptExclusiveEpochLockSync(storeEpochLockPath(dbDir, holder.epoch))
       : null;
   return {
     ...holder,
@@ -325,7 +326,7 @@ export async function inspectStoreEpochHolderAsync(
   const owner = runtime.process.observeLiveness(holder.pid);
   const attempt =
     owner === 'absent' && holder.epoch !== null
-      ? attemptExclusiveFileLockSync(storeEpochLockPath(dbDir, holder.epoch))
+      ? attemptExclusiveEpochLockSync(storeEpochLockPath(dbDir, holder.epoch))
       : null;
   return {
     ...holder,

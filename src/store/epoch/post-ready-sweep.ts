@@ -1,9 +1,10 @@
+import { attemptExclusiveEpochLockSync } from './mint-lock.js';
 import type { RecoveryObservation } from '../../recovery/phase-observation.js';
 import { sameEpoch } from './identity.js';
 import { removeTreeNoFollowSync } from '../../infra/remove-tree.js';
 import { type StoragePort } from '../../infra/port-types.js';
 import { type Runtime } from '../../runtime/ports.js';
-import { attemptExclusiveFileLockSync, type FileLockLease } from '../../infra/fs-lock.js';
+import { type FileLockLease } from '../../infra/fs-lock.js';
 import { basename, join } from 'node:path';
 import { readEpochKey, readOrCreateEpochKey } from './key.js';
 import { observeStorePath } from '../path-observation.js';
@@ -69,7 +70,7 @@ async function removeWhileExclusivelyLockedAsync(
   lockPath: string,
   targetPath: string,
 ): Promise<LockedRemoval> {
-  const attempt = attemptExclusiveFileLockSync(lockPath);
+  const attempt = attemptExclusiveEpochLockSync(lockPath);
   if (attempt.kind === 'malformed') return removeAfterReapingRenameAsync(runtime, dbDir, targetPath);
   if (attempt.kind === 'unobservable') {
     auditSweepFailure(lockPath, attempt.cause);
@@ -119,7 +120,7 @@ async function retainUnmarkedReapingDirectory(
   if (lock.kind === 'unobservable') return 'unobservable';
   let release: FileLockLease | undefined;
   if (lock.kind === 'proven') {
-    const attempt = attemptExclusiveFileLockSync(lockPath);
+    const attempt = attemptExclusiveEpochLockSync(lockPath);
     if (attempt.kind === 'contended') return 'locked';
     if (attempt.kind === 'malformed') return 'unobservable';
     if (attempt.kind === 'unobservable') {
