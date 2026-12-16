@@ -41,7 +41,7 @@ function formatCostSegment(usage: UsageSummary): string | undefined {
 
 function formatMissingCostNote(usage: UsageSummary): string | undefined {
   const count = missingCostCount(usage);
-  return count > 0 ? `(+${count} ${count === 1 ? 'job' : 'jobs'} without cost data)` : undefined;
+  return count > 0 ? `(+${count} ${count === 1 ? 'execution' : 'executions'} without cost data)` : undefined;
 }
 
 export function formatTokens(tokens: number): string {

@@ -10,7 +10,9 @@ import { ExecutionFinisher, readExecutionFinishingState } from '#src/jobs/finish
 import { JobStore } from '#src/jobs/store.js';
 import { LifecycleReactor } from '#src/jobs/conversation/lifecycle-reactor.js';
 import { managed } from '#src/providers/capability.js';
+import { claudeProviderDefinition } from '#src/providers/claude/definition.js';
 import type { ProviderEventBody, ProviderRequest } from '#src/providers/contract.js';
+import type { AppServerHostAuthority } from '#src/providers/internal/app-server-host.js';
 import { ProviderRegistry } from '#src/providers/registry.js';
 import type { InvocationContext } from '#src/runtime/invocation-context.js';
 import { runPostCommitConsumers, type CommitEventsFn } from '#src/store/append.js';
@@ -34,6 +36,7 @@ export function conversationIdentityFixture(
     hintResultRepair?: (jobId: string, execution?: number) => void;
     managedArtifacts?: boolean;
     failOnResume?: boolean | ((request: ProviderRequest) => boolean);
+    claudeAppServerHost?: AppServerHostAuthority;
   } = {},
 ) {
   const runtime = new SimulationRuntime();
@@ -126,7 +129,12 @@ export function conversationIdentityFixture(
   const discarded: string[][] = [];
   const completions = new Map<string, () => void>();
   const finishRequested = new Set<string>();
-  for (const name of ['codex', 'claude']) {
+  if (options.claudeAppServerHost !== undefined) {
+    runtime.storage.mkdirSync(TEST_CLAUDE_ACCESS.configDir, { recursive: true });
+    providers.register(claudeProviderDefinition);
+    providers.connectAppServerHost(options.claudeAppServerHost);
+  }
+  for (const name of options.claudeAppServerHost === undefined ? ['codex', 'claude'] : ['codex']) {
     const provider: StandaloneTestProvider = {
       name,
       ...(options.managedArtifacts

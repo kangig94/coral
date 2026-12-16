@@ -706,7 +706,7 @@ export class PrintSessionController implements BrokerSessionController {
       model: typeof message.model === 'string' ? message.model : turn.model,
       durationMs: message.duration_ms ?? null,
       numTurns: message.num_turns ?? null,
-      costUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : null,
+      costUsd: this.executionCostUsd(message),
       usage: message.usage,
       isError: message.is_error === true,
       subtype: typeof message.subtype === 'string' ? message.subtype : null,
@@ -722,6 +722,18 @@ export class PrintSessionController implements BrokerSessionController {
       return;
     }
     this.completeTurnResult(turn, this.aggregateResult(turn));
+  }
+
+  /**
+   * A resumed `claude -p` reports the conversation's cumulative `total_cost_usd`, while its `usage` tokens are
+   * per run (measured on Claude Code 2.1.345: three runs of one session reported 0.00427, 0.00854, 0.00890 and
+   * output tokens 5, 4, 5). The result does not say whether a total was restored
+   * (https://code.claude.com/docs/en/agent-sdk/cost-tracking), so a resumed run's cost may not be recorded as
+   * this execution's cost.
+   */
+  private executionCostUsd(message: SDKResultMessage): number | null {
+    if (this.bootstrapConfig?.resumeExisting === true) return null;
+    return typeof message.total_cost_usd === 'number' ? message.total_cost_usd : null;
   }
 
   private finishResultWithUnconsumedSends(turn: ActiveTurnState): void {
