@@ -1,7 +1,7 @@
 # Release manifests hash the exact bundle bytes, including line endings.
 clients/bridge/** -text
-# The build regenerates this tracked hook with LF on every platform.
-clients/hooks/lib/store-epoch.mjs text eol=lf
+# Keep hook shebangs readable by the Vitest transform and generated modules stable.
+clients/**/*.mjs text eol=lf
 clients/bridge/coral-backend.cjs -diff linguist-generated=true
 clients/bridge/coral-claude-appserver.cjs -diff linguist-generated=true
 clients/bridge/coral-cli -diff linguist-generated=true

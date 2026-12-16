@@ -1,4 +1,4 @@
-import { dirname, normalize, sep } from 'node:path';
+import { posix, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   DirectoryTraversability,
@@ -74,7 +74,9 @@ export type InMemoryRoots = {
 export function normalizePathForStorage(path: StoragePath): string {
   const value =
     typeof path === 'string' ? (sep === '\\' ? path.replace(/\\/g, '/') : path) : storagePathBufferToKey(path);
-  const normalized = normalize(value);
+  // Internal keys have a single '/' root on every host. Native Windows normalization
+  // would turn it back into a backslash and ancestor walks would never reach '/'.
+  const normalized = posix.normalize(value);
   if (normalized === '.' || normalized === '') {
     return '/';
   }
@@ -120,7 +122,7 @@ function parentPath(path: string): string {
   if (path === '/') {
     return '/';
   }
-  const parent = dirname(path);
+  const parent = posix.dirname(path);
   return parent === '.' ? '/' : normalizePathForStorage(parent);
 }
 

@@ -62,8 +62,12 @@ it('binds custody and enters the payload domain before spawning with placement r
   placement.expectedLeaf = '/inherited/host-test';
   const argv = process.argv;
   const send = process.send;
+  const disconnect = process.disconnect;
+  const exitCode = process.exitCode;
   const connected = Object.getOwnPropertyDescriptor(process, 'connected');
   Object.defineProperty(process, 'connected', { configurable: true, value: true });
+  // A failed provider launch can disconnect the mocked channel. Keep Vitest's real IPC alive.
+  process.disconnect = () => undefined;
   const sent: unknown[] = [];
   process.send = ((message: unknown, callback?: (error: Error | null) => void) => {
     sent.push(message);
@@ -111,6 +115,8 @@ it('binds custody and enters the payload domain before spawning with placement r
   } finally {
     process.argv = argv;
     process.send = send;
+    process.disconnect = disconnect;
+    process.exitCode = exitCode;
     if (connected === undefined) Reflect.deleteProperty(process, 'connected');
     else Object.defineProperty(process, 'connected', connected);
   }

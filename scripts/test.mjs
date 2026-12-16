@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,10 +26,17 @@ try {
   process.exit(1);
 }
 
-function runAsync(cmd) {
+// Resolve the installed CLI itself so paths and reporter arguments never pass through a shell.
+function runTool(packageName, command, args) {
+  const manifest = new URL(import.meta.resolve(`${packageName}/package.json`));
+  const { bin } = JSON.parse(readFileSync(manifest, 'utf8'));
+  const entry = fileURLToPath(new URL(bin[command], manifest));
   return new Promise((resolve, reject) => {
-    const child = spawn('sh', ['-c', cmd], { stdio: 'inherit' });
-    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}: ${cmd}`))));
+    const child = spawn(process.execPath, [entry, ...args], { cwd: REPO_ROOT, stdio: 'inherit' });
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${signal ?? `exit ${code}`}: ${command} ${args.join(' ')}`));
+    });
     child.on('error', reject);
   });
 }
@@ -52,9 +59,16 @@ function pendingSuiteNames(report) {
     return [];
   }
 
-  return (report.testResults ?? [])
-    .filter((r) => r.status === 'pending' || r.assertionResults?.every((a) => a.status === 'pending'))
-    .map((r) => r.name);
+  return (
+    (report.testResults ?? [])
+      // Collection failures have no assertions. An empty array also passes every().
+      .filter(
+        (r) =>
+          r.status === 'pending' ||
+          (r.assertionResults?.length && r.assertionResults.every((a) => a.status === 'pending')),
+      )
+      .map((r) => r.name)
+  );
 }
 
 // The report is written to a stable path so that a green run's per-case durations outlive it. Vitest
@@ -68,9 +82,14 @@ async function runVitestStrict(configName) {
 
   let failure;
   try {
-    await runAsync(
-      `npx vitest run --config vitest/${configName}.ts --reporter=default --reporter=json --outputFile.json=${reportPath}`,
-    );
+    await runTool('vitest', 'vitest', [
+      'run',
+      '--config',
+      `vitest/${configName}.ts`,
+      '--reporter=default',
+      '--reporter=json',
+      `--outputFile.json=${reportPath}`,
+    ]);
   } catch (err) {
     failure = err;
   }
@@ -83,11 +102,12 @@ async function runVitestStrict(configName) {
     console.log(`\nvitest ${configName} durations\n${formatDurations(durations)}\n`);
 
     const pending = pendingSuiteNames(report);
-    if (pending.length > 0) {
+    const pendingCount = pending.length || report.numPendingTestSuites;
+    if (pendingCount > 0) {
       console.error(
-        `\nFAIL: ${pending.length} test suite(s) ended in 'pending' state — likely worker crash:\n${pending.map((p) => `  - ${p}`).join('\n')}\n`,
+        `\nFAIL: ${pendingCount} test suite(s) ended in 'pending' state — likely worker crash:\n${pending.map((p) => `  - ${p}`).join('\n')}\n`,
       );
-      failure ??= new Error(`${configName}: ${pending.length} pending test suite(s)`);
+      failure ??= new Error(`${configName}: ${pendingCount} pending test suite(s)`);
     }
 
     const { withoutHeadroom, unjudged, unbounded } = casesWithoutHeadroom(durations.cases, { ratio });
@@ -129,7 +149,7 @@ if (process.env.CI) {
   console.error('skipping tsc: the CI gate typechecks the tree under its own step');
 }
 const tasks = [
-  ...(process.env.CI ? [] : [runAsync('npx tsc -p tsconfig/typecheck.json')]),
+  ...(process.env.CI ? [] : [runTool('typescript', 'tsc', ['-p', 'tsconfig/typecheck.json'])]),
   runVitestStrict('default'),
 ];
 

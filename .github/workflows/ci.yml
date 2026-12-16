@@ -38,6 +38,8 @@ jobs:
       - run: npm run typecheck:tests
       - run: npm run build
       - run: npm run verify:store-reset-build
+      - name: Check test runner and simulated storage on Windows
+        run: npm exec -- vitest run --config vitest/default.ts tests/unit/vitest/test-runner.test.ts tests/unit/support/memory-storage.test.ts
 
   build-and-test:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false

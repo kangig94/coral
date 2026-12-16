@@ -6,7 +6,34 @@
 
 ## 1단계 진행 상황
 
-Windows PowerShell에서 Node.js 26으로 일반·개발·릴리스 빌드, 테스트 타입 검사, 패키지 및 릴리스 검증이 통과했다. 한글과 공백이 포함된 경로에서 core.autocrlf=true로 새로 체크아웃해 기존 배포 번들의 검증도 확인했다. [빌드 절차](../build-system.md#windows-powershell)와 Windows CI 작업을 추가했다. 테스트 실행기의 sh 의존성과 백엔드 기동은 후속 작업이다.
+Windows PowerShell에서 Node.js 26으로 일반·개발·릴리스 빌드, 테스트 타입 검사, 패키지 및 릴리스 검증이 통과했다. 한글과 공백이 포함된 경로에서 core.autocrlf=true로 새로 체크아웃해 기존 배포 번들의 검증도 확인했다. [빌드 절차](../build-system.md#windows-powershell)와 Windows CI 작업을 추가했다.
+
+## 2단계 테스트 실행과 실패 분류
+
+[테스트 실행기](../../scripts/test.mjs)는 설치된 TypeScript와 Vitest를 Node로 직접 실행한다. 로컬에서는 두 작업을 병렬 실행하고 CI에서는 별도 단계에서 타입을 검사한다. [모의 파일 시스템](../../tools/simulation/core/memory-storage.ts)의 상위 디렉터리 탐색이 Windows에서도 루트에서 종료되며, 훅과 HUD의 첫 줄을 Vitest가 처리하도록 클라이언트 모듈은 LF로 체크아웃한다. [장기 작업 배치 테스트](../../tests/unit/runtime/durable-cli-wrapper-placement.test.ts)는 실행 실패 시 실제 Vitest 통신 채널을 끊지 않도록 격리했다.
+
+**PowerShell에서 `npm test`는 보고서를 출력한 다음 실패 코드 1로 종료했다.** Windows CI에는 [실행기](../../tests/unit/vitest/test-runner.test.ts)와 [모의 저장소](../../tests/unit/support/memory-storage.test.ts)의 회귀 테스트 5건을 추가했다. 이 5건은 로컬에서 모두 통과했다. 전체 기본 실행 범위와 시간 기준은 유지했으며 새로 건너뛰는 테스트는 없다.
+
+| Windows 11, Node.js 26.10.0, Vitest 4.0.18 | 실행 결과 |
+|---|---|
+| 단위·불변조건 파일 569개 | 통과 379, 실패 189, 건너뜀 1 |
+| 수집된 테스트 4,762건 | 통과 3,330, 실패 1,413, 건너뜀 19, pending 0 |
+| 별도 진단 | 수집 실패 5개 파일, 처리되지 않은 오류 14건, 시간 여유 기준 미달 4건 |
+
+수집 실패 파일은 경로 검증 4개와 TypeScript 소스 탐색 1개다. 해당 파일의 테스트는 건수에 잡히지 않는다. 처리되지 않은 오류는 출력 경로 검증 7건, 장기 작업 실행 거부 4건, sleep 실행 실패 2건, 프로세스 식별 실패 1건이다. 이 진단과 시간 기준 미달은 아래 실패 건수에 더하지 않는다.
+
+| 실패한 테스트의 첫 오류 기준 | 건수 |
+|---|---:|
+| 작업 디렉터리 정규화 599, 통신 주소 정규화 149 | 748 |
+| 작업 위치 기록 74, rename EPERM 69, fsync EPERM 63, custody 디렉터리 동기화 49, DB 형식 파일 25 | 280 |
+| env 명령 실행 실패 | 32 |
+| 장기 작업 실행 거부 | 8 |
+| 문자열 대신 null 수신 | 8 |
+| 나머지 오류와 단언 실패 | 337 |
+
+다음 단계에서는 경로 검증에서 멈춘 사례부터 POSIX 전용 테스트 입력과 실제 Windows 경로 처리 오류를 분리한다. 선행 오류가 해결되면 그 뒤의 동작이 처음 실행되므로 실패 건수와 함께 수집 성공 파일 수, 처리되지 않은 오류, 개별 사례를 비교한다. 백엔드·provider 실행 및 저장소 복구는 여전히 미해결이다.
+
+기본 실행에는 통합 및 수명주기 E2E가 포함되지 않는다. 별도로 실행한 `npm run test:capacity`는 테스트 진입에 성공했지만 유지보수 잠금 해제 후 상태 기록이 `committed` 대신 `not-published`로 돌아와 실패했다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
@@ -50,8 +77,8 @@ npm.cmd run test:store-reset:integration
 ## 1. 배포 바이트와 개발 도구
 
 - **체크아웃 직후부터 무결성을 보존한다.** [현재 속성](../../.gitattributes)은 diff 표시를 제어한다. core.autocrlf=true에서 backend 번들의 SHA-256 앞 10자리가 원본 21268ea249에서 1e43710597로 바뀌었다. [번들 검증](../../src/infra/handoff-target.ts#L201)이 이를 정확히 거부했다. clients/bridge의 해시 대상 전체에 Git 줄바꿈 변환을 막는 속성을 적용하고 shebang 파일은 LF를 유지한다. 설치된 바이트를 그대로 검증하며 런타임에서 해시 입력을 보정하지 않는다. 실제 변조도 계속 거부해야 한다.
-- **실행 파일을 명시한다.** [package.json](../../package.json)의 dev, test:capacity 환경변수 할당과 format 계열의 따옴표, 빌드·테스트·패키지 검증의 셸 의존을 정리한다. Node 도구는 process.execPath와 로컬 JS 진입점, npm 작업은 npm CLI 진입점을 인자 배열로 호출한다. 기존 테스트 시간 여유 검사와 JSON 보고서, 실패 코드 전파를 유지한다.
-- [CI](../../.github/workflows/ci.yml#L27)와 [릴리스](../../.github/workflows/release.yml#L30)는 Ubuntu에서 실행한다. Windows에서 소스 빌드와 실제 배포 산출물 설치를 각각 검증한다. macOS에서도 공통 계층 변경을 회귀 검증한다.
+- **실행 파일을 명시한다.** [package.json](../../package.json)의 dev 환경변수 할당과 format 계열의 따옴표가 남아 있다. 빌드·테스트·패키지 검증은 1~2단계에서 셸 의존을 정리했다.
+- [CI](../../.github/workflows/ci.yml)에서 Windows 빌드와 테스트 실행기를 검증한다. 전체 테스트와 [릴리스](../../.github/workflows/release.yml#L30)는 Ubuntu에서 실행한다. Windows 배포본 설치와 macOS 회귀 검증은 추가로 필요하다.
 
 ## 2. 백엔드 기동과 프로세스 식별
 
