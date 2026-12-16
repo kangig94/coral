@@ -15,6 +15,21 @@ TypeScript compilation plus esbuild bundling for the current Coral runtime, with
 | `npm run dev`                                                    | TypeScript watch mode                                                                                                                          |
 | `npm test`                                                       | Run the test suite                                                                                                                             |
 
+### Windows PowerShell
+
+The Windows CI job runs the following commands under PowerShell with Node.js 26.
+
+```powershell
+npm ci
+npm run typecheck:tests
+npm run build
+npm run verify:store-reset-build
+```
+
+The build runs the repository's TypeScript compiler and npm's package verifier through Node so that child processes do not need to launch Windows command shims. Git preserves the exact bytes of `clients/bridge/` even with `core.autocrlf=true`, since the release manifest hashes those bytes.
+
+This job covers the build and package contents. The full test suite runs on Linux. Native Windows runtime support is still in progress.
+
 ## Build Flavors
 
 `scripts/build-server.mjs` accepts `--flavor prod|dev` and `--release`. `npm run build` passes `--flavor prod`, `npm run build:dev` passes `--flavor dev`, and `npm run build:release` passes `--flavor prod --release`. Omitting `--flavor` defaults to `prod`. Flavor is selected explicitly by the build command, not inferred from `NODE_ENV`.

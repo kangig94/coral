@@ -1,9 +1,8 @@
 name: CI
 
-# Pull-request gate: the source compiles (tsc + esbuild bundle) and the test
-# suite passes, on both supported Node majors. Feature PRs carry source only —
-# they do NOT bump the version or rebuild bridge/ (the Release workflow does
-# that at release time), so there is no bridge hash check here.
+# Pull-request gate: build on Linux and Windows, run the full suite on Linux.
+# The Release workflow bumps the version and rebuilds bridge/ at release time.
+# Feature PRs carry source only, so there is no bridge hash check here.
 #
 # Every job carries `timeout-minutes`. Without it a job inherits the 360-minute
 # GitHub default, so a test that spins instead of failing burns six runner-hours
@@ -22,6 +21,24 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
+  windows-build:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck:tests
+      - run: npm run build
+      - run: npm run verify:store-reset-build
+
   build-and-test:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest

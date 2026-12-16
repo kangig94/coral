@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import {
   CLI_BUNDLE_FILE,
@@ -108,14 +108,19 @@ if (sourceArgument) {
   }
 }
 
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const pack = spawnSync(npm, ['pack', '--dry-run', '--json'], {
+// npm run supplies its JS entry point. Direct Windows invocations can use the npm bundled with Node.
+const npmCli =
+  process.env.npm_execpath ??
+  (process.platform === 'win32' ? join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js') : undefined);
+const packArgs = ['pack', '--dry-run', '--json'];
+const pack = spawnSync(npmCli ? process.execPath : 'npm', npmCli ? [npmCli, ...packArgs] : packArgs, {
   cwd: process.cwd(),
   encoding: 'utf8',
   timeout: 30_000,
 });
-if (pack.error || pack.status !== 0) {
-  throw new Error('npm pack --dry-run failed while verifying the package surface.');
+if (pack.error) throw pack.error;
+if (pack.status !== 0) {
+  throw new Error(`npm pack --dry-run failed while verifying the package surface: ${pack.stderr.trim()}`);
 }
 const packResult = parseJson(Buffer.from(pack.stdout), 'npm pack --dry-run output');
 const packagedFiles = Array.isArray(packResult) ? packResult[0]?.files : null;

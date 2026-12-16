@@ -1,0 +1,107 @@
+# Coral의 Windows 네이티브 지원 조사
+
+조사 대상은 Coral 0.10.37(285b8b96), Windows 11 Pro x64, Node.js 26.10.0, npm 11.19.1이다. Linux와 macOS에서 제공하는 기능을 Windows에서도 유지하는 것이 목표다. 일반 사용자 계정에서 WSL이나 Git Bash를 필수로 설치하지 않고 실행하는 환경을 기준으로 삼았다.
+
+**첫 번째 검증 목표는 배포본으로 백엔드를 두 번 동시에 시작해 하나만 살아남고, 상태 조회와 종료 후 재시작까지 성공하는 것이다.** 여기에 번들 검증, 프로세스 식별, 잠금과 저장소, IPC가 모두 필요하다. 이 단계가 통과해도 provider 실행과 작업 복구는 별도로 검증해야 한다.
+
+## 1단계 진행 상황
+
+Windows PowerShell에서 Node.js 26으로 일반·개발·릴리스 빌드, 테스트 타입 검사, 패키지 및 릴리스 검증이 통과했다. 한글과 공백이 포함된 경로에서 core.autocrlf=true로 새로 체크아웃해 기존 배포 번들의 검증도 확인했다. [빌드 절차](../build-system.md#windows-powershell)와 Windows CI 작업을 추가했다. 테스트 실행기의 sh 의존성과 백엔드 기동은 후속 작업이다.
+
+## 변경 전 재현 결과 (285b8b96)
+
+원본 작업 트리와 사용자 상태를 보호하기 위해 임시 복제본을 사용했다. CLI 실험은 USERPROFILE, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR을 임시 경로로 분리했다.
+
+| 실험 | 결과 | 해석 |
+|---|---|---|
+| `npm ci`, `npm run typecheck:tests` | 성공 | 의존성 설치와 타입 검사는 이 환경에서 가능하다. |
+| `npm run build` | `spawnSync npx.cmd EINVAL` | [check-simulation.mjs](../../scripts/check-simulation.mjs#L5)에서 실패했다. 복제본에서 이 호출만 Node로 로컬 tsc를 직접 실행하도록 바꾼 뒤 build-server를 다시 실행하자 번들 생성과 Kiwi WASM 검증까지 통과했다. |
+| `npm test` | `spawn sh ENOENT` | [테스트 진입점](../../scripts/test.mjs#L30)이 sh를 요구한다. Vitest를 직접 실행한 결과는 아래에 별도로 기록했다. |
+| `npm run verify:store-reset-build` | npm pack 검증 실패 | [검증 스크립트](../../scripts/verify-store-reset-build-contract.mjs#L111)가 npm.cmd를 직접 spawn한다. |
+| `node clients/bridge/coral-cli.cjs --help` | 도움말 출력, getconf 오류가 stderr에 섞임 | [환경 크기 계산](../../src/infra/env-sanitize.ts#L32)이 POSIX 명령을 실행한다. 확장자 없는 coral-cli를 Node의 spawnSync에 직접 넘기면 ENOENT였다. |
+| `node clients/bridge/coral-cli.cjs backend start` | 종료 코드 69, backend_unreachable | 기본 체크아웃에서 adjacent-bundle-mismatch와 상태 기록 중 fsync EPERM이 발생했다. 번들을 Git 원본 바이트로 복원하고 새 홈에서 재시도하면 해시 오류는 사라졌고 프로세스 식별 실패와 종료 코드 69가 남았다. |
+
+다음 결과는 실패 지점을 분리하기 위한 표본이다. 전체 테스트의 성공률로 해석할 수 없다. [Windows 셸 테스트](../../tests/unit/infra/windows-shell.test.ts#L18)는 현재 실행 거부를 성공으로 간주하고, [프로세스 식별 테스트](../../tests/unit/infra/windows-process-incarnation.test.ts)는 WMIC 출력을 모의한다.
+
+| Vitest 직접 실행 | 통과/전체 | 실패 관찰 |
+|---|---:|---|
+| unit/infra/private-socket-directory | 5/16 | POSIX 모드와 소유자 판정 |
+| unit/infra/windows-process-incarnation, windows-shell | 5/5 | 현재의 거부 및 모의 동작 확인 |
+| unit/runtime/runtime | 5/9 | 장기 작업 실행 거부, 경로 기대값 등 |
+| unit/transport/canonical-work-dir | 11/12 | 고정된 /repo 입력이 Windows 정규 경로 검증에서 탈락 |
+| integration/store/open-or-reset | 0/8 | 형식 파일 발행 실패 7건, 디렉터리 이동 실패 1건 |
+| integration/store/epoch-holder-publication-interposition | 0/2 | 잠금이 열린 디렉터리 이동 실패 |
+| integration/store/reset-incident-filesystem | 5/5 | 이 표본에서는 모두 통과 |
+
+같은 표본을 복제본에서 다시 실행하려면 의존성을 설치하고 아래 PowerShell 명령을 사용한다.
+
+~~~powershell
+$unit = @(
+  'tests/unit/infra/private-socket-directory.test.ts'
+  'tests/unit/infra/windows-process-incarnation.test.ts'
+  'tests/unit/infra/windows-shell.test.ts'
+  'tests/unit/runtime/runtime.test.ts'
+  'tests/unit/transport/canonical-work-dir.test.ts'
+)
+node node_modules/vitest/vitest.mjs run --config vitest/default.ts @unit
+npm.cmd run test:store-reset:integration
+~~~
+
+## 1. 배포 바이트와 개발 도구
+
+- **체크아웃 직후부터 무결성을 보존한다.** [현재 속성](../../.gitattributes)은 diff 표시를 제어한다. core.autocrlf=true에서 backend 번들의 SHA-256 앞 10자리가 원본 21268ea249에서 1e43710597로 바뀌었다. [번들 검증](../../src/infra/handoff-target.ts#L201)이 이를 정확히 거부했다. clients/bridge의 해시 대상 전체에 Git 줄바꿈 변환을 막는 속성을 적용하고 shebang 파일은 LF를 유지한다. 설치된 바이트를 그대로 검증하며 런타임에서 해시 입력을 보정하지 않는다. 실제 변조도 계속 거부해야 한다.
+- **실행 파일을 명시한다.** [package.json](../../package.json)의 dev, test:capacity 환경변수 할당과 format 계열의 따옴표, 빌드·테스트·패키지 검증의 셸 의존을 정리한다. Node 도구는 process.execPath와 로컬 JS 진입점, npm 작업은 npm CLI 진입점을 인자 배열로 호출한다. 기존 테스트 시간 여유 검사와 JSON 보고서, 실패 코드 전파를 유지한다.
+- [CI](../../.github/workflows/ci.yml#L27)와 [릴리스](../../.github/workflows/release.yml#L30)는 Ubuntu에서 실행한다. Windows에서 소스 빌드와 실제 배포 산출물 설치를 각각 검증한다. macOS에서도 공통 계층 변경을 회귀 검증한다.
+
+## 2. 백엔드 기동과 프로세스 식별
+
+[supervisor](../../src/coordinator-launch/supervisor.ts#L374)는 실행 파일 검증 후 [실행 소유권](../../src/coordinator-launch/ownership.ts#L232)을 얻는다. 이때 자기 프로세스의 생성 정보를 못 읽으면 종료 코드 1로 끝난다. 현재 Windows [동기](../../src/infra/node-process.ts#L205)·[비동기](../../src/infra/node-process.ts#L675) 조회는 모두 wmic에 의존하고, 이 PC에서 wmic 실행은 ENOENT였다. 플랫폼 이름이 등록돼 있다는 사실만으로 조회 가능성을 판단할 수 없다.
+
+- Windows에서는 동일한 프로세스 핸들에서 [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)로 생성 시각을 읽고 PID 재사용을 구별한다. 동기·비동기 경로, 재시작 후 저장 기록 대조, 시간 제한과 진단을 일치시킨다. 식별값 일치는 종료 권한과 구분하고 대상 핸들을 검증한 후에만 종료한다.
+- [실행 전 발급한 작업 식별자 조회](../../src/infra/custody-process-ticket.ts#L96)는 Windows에서 unknown을 반환한다. 프로세스 생성과 PID 기록 사이에 부모가 죽어도 소유한 실행 단위를 다시 찾을 수 있어야 한다. 접근 거부나 시간 초과를 부재로 기록하면 중복 실행이 가능해진다.
+- [기동 상태 기록](../../src/infra/launch-status.ts#L348)이 실패해도 원래 오류와 저장 실패를 모두 표시한다. PID 조회 실패에 디렉터리 쓰기 권한만 안내하는 현재 진단도 수정한다.
+
+## 3. 저장소와 파일 접근 권한
+
+서로 다른 세 가지 실패가 있다. 각각 독립적으로 해결하고 강제 종료 후 복구를 시험한다.
+
+1. **쓰기 완료 보장.** 이 PC에서 일반 파일과 디렉터리를 읽기 전용으로 연 뒤 fsync하면 모두 EPERM이었다. 읽기·쓰기 모드에서는 호출이 성공했지만 전원 손실 후 복구 보장은 별도 검증이 필요하다. [원자적 쓰기](../../src/runtime/real.ts#L1481)는 rename 후 [상위 디렉터리 동기화](../../src/runtime/real.ts#L1671)가 실패하면 false를 반환한다. 이미 새 파일이 보일 수 있으므로 재시도 시 기존 상태를 재확인해야 한다. [DB 형식 파일](../../src/store/db.ts#L400), [잠금 소유자 기록](../../src/infra/fs-lock.ts#L1038), [업그레이드 의도](../../src/infra/upgrade-intent.ts#L735), 작업 결과와 KB 격리 기록을 같은 기준으로 검토한다. 직접 fsync를 호출하는 경로도 포함한다.
+2. **잠금 중 디렉터리 이동.** [새 저장소 세대 생성](../../src/store/epoch/mint.ts#L163)은 내부 [SQLite 잠금](../../src/infra/fs-lock.ts#L133)을 유지하며 생성 → 준비 → 발행 순서로 디렉터리를 이동한다. 일반 파일 또는 SQLite DB를 열어 둔 별도 실험에서도 상위 폴더 rename은 EPERM이었고 닫은 뒤 성공했다. 이동하지 않는 상위 경로에 생성 ID별 잠금을 두거나 고정된 디렉터리를 만들고 선택 레코드를 원자적으로 전환하는 설계를 검토한다. 정리 프로세스와 모든 독자가 같은 잠금 규칙을 써야 한다. 이동 직전에 잠금을 해제하는 방식은 경쟁 구간을 만든다.
+3. **개인 파일 검증.** 0600으로 생성하고 chmod한 파일도 Node stat에서 0666으로 보였다. 이는 실제 ACL을 설명하지 않는다. [저장소 선택 레코드](../../src/store/active-store-selection.ts#L820), [bootstrap](../../src/provider-proxy/bootstrap-capsule.ts#L259)·[handoff](../../src/provider-proxy/handoff-capsule.ts#L494) 파일의 UID·모드 판정을 Windows 사용자 SID·소유자·접근 제어 목록 검증으로 구현한다. 생성 순간부터 비공개로 두고, 검사한 파일이 읽을 때 바뀌거나 junction으로 대체되는 경우도 거부한다.
+
+## 4. 로컬 IPC와 단일 실행 보장
+
+[coordinator](../../src/infra/path/coordinator.ts#L65)와 [proxy·guardian·reaper](../../src/infra/path/provider-proxy.ts#L136)가 .sock 경로를 만들고 길면 [/tmp](../../src/infra/path/unix-socket.ts#L20)로 이동한다. 실제 Node net 실험에서 일반 디스크 경로의 coordinator.sock은 listen 시 EACCES였고 Windows named pipe로는 연결과 데이터 왕복이 성공했다.
+
+- [Node의 Windows IPC](https://nodejs.org/api/net.html#ipc-support)에 맞춰 주소 생성과 수명 관리를 분리한다. 사용자 SID, 정규화한 상태 루트, dev/prod, 역할과 인스턴스 식별자로 파이프 이름을 결정한다. 같은 상태 루트를 다른 표기로 열어도 coordinator 주소는 하나여야 한다.
+- [주소 소유권 검사](../../src/coordinator/socket-address-claim.ts#L80), [서버 바인딩과 정리](../../src/transport/ipc/server.ts#L490), [교체 중 상태 조회](../../src/coordinator-launch/health.ts#L21), [provider 제어 채널](../../src/provider-proxy/control-endpoint.ts#L848)을 함께 변경한다. 파일 기반 잠금과 진단은 실제 상태 디렉터리에 남기고 파이프 이름에 lstat, chmod, unlink를 적용하지 않는다.
+- [파이프 접근 제어](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)를 명시하고 다른 사용자와 원격 연결을 차단한다. 동일 이름 선점, 동시 기동, 비정상 종료 후 재연결, 구버전에서 신버전으로 인계할 때 실제 소유자와 상태 응답을 검증한다.
+
+## 5. Provider와 장기 작업의 생명주기
+
+기동 이후의 차단 지점은 소스에서 확인했다. 실제 모델을 호출하는 종단 간 실행은 백엔드 기동 실패로 검증하지 못했다.
+
+- [provider 서버 실행](../../src/coordinator/live/admission.ts#L567)은 [POSIX 프로세스 그룹 지원 검사](../../src/providers/host-admission.ts#L157)에서 막힌다. 장기 작업은 [부모](../../src/runtime/real.ts#L886)와 [wrapper](../../src/runtime/durable-cli-wrapper.ts#L623)가 각각 Windows를 거부한다. [프로세스 그룹 검증](../../src/infra/process-containment.ts#L278)과 [종료](../../src/infra/process-supervision.ts#L75)는 그룹 리더 PID와 음수 PID에 의존한다.
+- Windows 구현 후보는 [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)다. 자식이 후손을 만들기 전에 그룹 소속을 확정하고, 실행 실패 시에도 남은 프로세스를 추적한다. CLI 종료 후 계속할 작업, coordinator 교체 때 인계할 provider, 즉시 회수할 작업별로 핸들 소유자와 종료 시점을 정의한다. 공유 provider에서 작업 하나를 취소해도 다른 세션이 살아 있어야 한다. 정상 종료 요청 → 기한 경과 후 강제 회수 → 후손 부재 확인을 검증한다.
+- [저장되는 실행 기록](../../src/store/provider-operation-record.ts#L96)에도 processGroupId가 있다. POSIX 그룹과 Windows 실행 단위를 구분할 수 있도록 기록 형식과 인계 프로토콜을 검토한다. 프로세스 내부의 핸들 숫자를 영속 식별자로 사용하지 않는다. 복구 권한을 증명하지 못한 작업은 사용자에게 정리 보류 상태로 남긴다.
+- [실행 명령 변환](../../src/infra/windows-shell.ts#L5)은 단순 명령에 .cmd를 붙이고 Windows 셸 여부 검사에서 .exe까지 거부한다. [Codex](../../src/providers/codex/execution-plan.ts#L235), [Claude](../../src/providers/claude/execution-plan.ts#L297), [Claude print](../../src/providers/claude/appserver/server.ts#L329)에 영향을 준다. 실제 설치된 .exe와 npm 래퍼를 구분하고 인자 배열, 프로필 환경변수, PATH 대소문자, 공백·한글·따옴표·셸 특수문자를 보존한다. 일괄 shell=true 전환은 피한다.
+- [Claude TUI](../../src/providers/claude/appserver/server.ts#L250)는 별도 검증이 필요하다. 소스 설치의 node-pty로 Node 버전 출력과 자식 종료 이벤트를 확인했으나 실험용 부모가 남아 정리했다. 실제 Claude에서 같은 문제가 발생하는지는 미확인이다. [기존 설치별 제공 범위](../configuration.md#L430)를 기준으로 PTY 입력, 취소, 재개와 종료 후 핸들 정리를 시험한다.
+
+## 6. 플러그인과 사용자가 보는 동작
+
+- [Claude](../../clients/hooks/claude.json), [Codex](../../clients/hooks/codex.json), [Copilot](../../clients/hooks/copilot.json)의 훅 설정에서 POSIX test -d가 각각 26, 20, 16곳에 있다. 호스트가 실제 사용하는 셸과 변수 치환을 확인하고 공통 로직을 Node에 둔다. [세션 종료 검사](../../clients/hooks/session-job-guard.mjs#L26)는 확장자 없는 파일 직접 실행과 콜론 PATH 결합을 수정한다. [세션 시작](../../clients/hooks/session-start.mjs#L55)의 Node 직접 실행을 참고한다.
+- [Bash 명령 재작성](../../clients/hooks/bash-rewrite.mjs#L19), [작업 대기 인식](../../clients/hooks/lib/coral-invocation.mjs#L68), [백그라운드 추적](../../clients/hooks/lib/live-work-registry.mjs#L178), [프로젝트 제외 설정](../../clients/hooks/project-ignore-owner.mjs#L93)은 export, GNU timeout, flock, /bin/sh에 의존한다. PowerShell에서도 플러그인 우선순위, CORAL_OWNER, 대기 커서, Stop 차단, 중복 실행 방지와 종료 코드를 보존한다. 기존 Bash 사용자도 회귀 검증한다.
+- [equip 설치](../../src/expansion/install-only.ts#L15)와 [탐색](../../clients/hooks/lib/equip-tools.mjs#L47)은 Windows용 실행 파일·설치 방식과 로컬 디스크 판정이 필요하다. [현재 마운트 판정](../../clients/hooks/lib/path-executable.mjs#L31)은 Linux 이외에서 빈 목록이다. KB는 한글 검색, 가져오기, Git 동기화·충돌 복구, 사용자 지정 vault까지 검증한다. Kiwi WASM 초기화 성공만으로 KB 전체를 판정할 수 없다.
+- [작업 경로](../../src/runtime/canonical-work-dir.ts#L8)와 프로필은 드라이브 변경, UNC, junction, 대소문자, 긴 경로, 한글·공백을 시험한다. 테스트의 /repo 리터럴 실패와 실제 제품 결함을 구별한다. [호스트 자원 압력 관측](../../src/infra/host-pressure.ts#L158)도 Windows에서는 현재 관측 불가이므로 부하 상황에서의 동시 실행 제어를 비교한다.
+
+## 구현 순서와 완료 기준
+
+| 순서 | 먼저 증명할 동작 |
+|---|---|
+| 1. 빌드와 배포 | Windows에서 기본 체크아웃, 설치, 빌드, 테스트 진입, 패키지 검증이 성공한다. LF와 CRLF 설정 모두 배포 해시가 같고 손상된 번들은 거부한다. |
+| 2. 기동과 저장 | 새 홈과 기존 홈에서 동시 시작, 상태 조회, 종료, 재시작이 된다. 저장 단계마다 프로세스를 중단해도 유효한 세대 하나를 선택하며 잠금 경합과 접근 거부를 구분한다. |
+| 3. 실행과 복구 | Codex와 Claude의 신규·재개·취소, 공유 호스트, 장기 작업, MCP 후손 정리, PID 재사용, supervisor 손실과 버전 인계를 시험한다. 다른 세션을 종료하거나 같은 작업을 두 번 실행하지 않는다. |
+| 4. 기능 동등성 | 세 호스트에서 설치와 업데이트, 훅, jobs wait·재개, workflow, discuss, KB, equip, HUD를 실행한다. 기존 호스트별 역할을 유지한다. 동일 시나리오에서 결과·오류 코드·저장 상태·남은 프로세스를 Linux와 macOS 결과와 비교한다. |
+| 5. 출시 | Windows CI에서 기존 단위·불변조건·통합·저장소 초기화·수명주기 E2E를 실행한다. POSIX 전용 검증에는 동등한 Windows 검증을 추가한다. 실제 배포본으로 사용자 간 격리와 업그레이드 중 실행 중인 작업 보존을 확인한다. |
+
+위 순서는 개발 중 검증 순서다. Windows 지원 완료 판정은 모든 단계가 대상이다. 이번 조사에서는 Linux·macOS 대조 실행, 실제 플러그인 호스트와 모델 호출, 장애 주입 및 전원 손실 시험을 수행하지 않았다.
