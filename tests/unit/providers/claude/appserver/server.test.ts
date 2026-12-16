@@ -6,6 +6,7 @@ import {
   buildClaudeChildArgs,
   buildClaudePrintChildArgs,
   createClaudeBrokerServer,
+  createNodeClaudeChildFactory,
 } from '#src/providers/claude/appserver/server.js';
 import { ClaudeBrokerSendUnansweredError } from '#src/providers/claude/appserver/protocol.js';
 import type {
@@ -69,6 +70,33 @@ describe('claude appserver PTY child args', () => {
       '--permission-mode',
       'acceptEdits',
     ]);
+  });
+});
+
+describe('claude appserver PTY load failure', () => {
+  const spawnWith = (failure: Error) =>
+    createNodeClaudeChildFactory(new PassThrough(), () => Promise.reject(failure))(spawnOptions());
+
+  it('names the package that is not installed, and no platform or other provider', async () => {
+    const missing = Object.assign(
+      new Error("Cannot find package '@lydell/node-pty' imported from /plugin/bridge/coral-claude-appserver.cjs"),
+      { code: 'ERR_MODULE_NOT_FOUND' },
+    );
+    const message = await spawnWith(missing).catch((error: Error) => error.message);
+    expect(message).toContain('@lydell/node-pty is not installed');
+    expect(message).toContain(missing.message);
+    expect(message).not.toContain(`${process.platform}/${process.arch}`);
+    expect(message).not.toMatch(/platform|prebuilt|codex/i);
+  });
+
+  it('names the platform when the installed package has no loadable binary for it', async () => {
+    const unsupported = new Error('The @lydell/node-pty package currently does not support your platform', {
+      cause: Object.assign(new Error('Cannot find module'), { code: 'MODULE_NOT_FOUND' }),
+    });
+    const message = await spawnWith(unsupported).catch((error: Error) => error.message);
+    expect(message).toContain(`did not load on ${process.platform}/${process.arch}`);
+    expect(message).toContain(unsupported.message);
+    expect(message).not.toMatch(/not installed|codex/i);
   });
 });
 

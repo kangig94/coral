@@ -357,7 +357,12 @@ describe('PrintSessionController', () => {
       child.emitStdout(result);
       const completed = notifications.filter((n) => n.method === 'turn/completed');
       expect(completed).toHaveLength(1);
-      expect(completed[0].params).toMatchObject({ brokerTurnId: 'turn-2', result: 'DONE', usage: result.usage });
+      expect(completed[0].params).toMatchObject({
+        brokerTurnId: 'turn-2',
+        result: 'DONE',
+        costUsd: null,
+        usage: result.usage,
+      });
       expect(
         notifications.some((n) => n.method === 'turn/progress' && n.params.message.includes('No response requested.')),
       ).toBe(false);

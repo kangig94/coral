@@ -6,6 +6,7 @@ import process, { env as processEnv } from 'node:process';
 import type * as ClaudePty from '@lydell/node-pty';
 
 import { resolveStrictBundleIdentity } from '../../../infra/bundle-manifest.js';
+import { errorMessage, thrownErrnoCode } from '../../../infra/error-format.js';
 import { shouldUseWindowsCommandShell, windowsCommandName } from '../../../infra/windows-shell.js';
 import {
   CLAUDE_BROKER_BUSY_RPC_CODE,
@@ -222,9 +223,7 @@ function createDefaultBrokerSession(
 
 type ClaudePtyModule = typeof ClaudePty;
 
-// Load the native PTY backend lazily (not at module import) so the appserver
-// process starts even where no prebuilt binary exists; the failure then becomes
-// a clear per-turn provider error instead of a cryptic startup crash.
+// Load lazily: the broker must start where the PTY package or its native binary cannot load.
 let ptyModulePromise: Promise<ClaudePtyModule> | null = null;
 function loadClaudePtyModule(): Promise<ClaudePtyModule> {
   return (ptyModulePromise ??= import('@lydell/node-pty'));
@@ -239,12 +238,12 @@ export function createNodeClaudeChildFactory(
     try {
       pty = await loadPty();
     } catch (error) {
-      // No prebuilt PTY binary on this platform (e.g. musl/Alpine or 32-bit
-      // ARM).
+      const reason =
+        thrownErrnoCode(error) === 'ERR_MODULE_NOT_FOUND'
+          ? 'its PTY package @lydell/node-pty is not installed with this Coral build'
+          : `@lydell/node-pty is installed but its native binary did not load on ${process.platform}/${process.arch}`;
       throw new Error(
-        `Claude provider unavailable: could not load its PTY backend (@lydell/node-pty) on ${process.platform}/${process.arch}. ` +
-          'No prebuilt native binary is available for this platform — use the Codex provider here. ' +
-          `(${error instanceof Error ? error.message : String(error)})`,
+        `Claude TUI transport (CORAL_CLAUDE_TRANSPORT=tui) unavailable: ${reason}. (${errorMessage(error)})`,
         { cause: error },
       );
     }

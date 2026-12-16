@@ -1,123 +1,112 @@
+import type * as ChildProcessModule from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { claudeAppServerLifecycle } from '#src/providers/claude/provider-facets.js';
 import { compileClaudeBrokerHost } from '#src/providers/claude/execution-plan.js';
-import { buildClaudeChildArgs, createClaudeBrokerServer } from '#src/providers/claude/appserver/server.js';
-import * as brokerPool from '#src/providers/claude/appserver/broker-pool.js';
-import { SingleSessionController } from '#src/providers/claude/appserver/controller.js';
-import { PrintSessionController } from '#src/providers/claude/appserver/print-controller.js';
+import { createClaudeBrokerServer } from '#src/providers/claude/appserver/server.js';
+import { mapSessionEnsureParams } from '#src/providers/claude/request-mapping.js';
 import { hostFingerprintFromSpec } from '#src/providers/host-identity.js';
-import type { ClaudeBrokerSession } from '#src/providers/claude/appserver/session-contract.js';
+import type { ProviderRequest } from '#src/providers/contract.js';
 import { TEST_CLAUDE_ACCESS } from '#tests/helpers/provider-credentials.js';
 import { fixtureCanonicalWorkDir } from '#tests/helpers/canonical-work-dir.js';
 import { EXECUTION_JOB_ID as jobId } from '#tests/helpers/job-executions.js';
 
-const cwd = fixtureCanonicalWorkDir('/workspace');
-afterEach(() => vi.restoreAllMocks());
+const { spawnPrint, spawnPty } = vi.hoisted(() => ({ spawnPrint: vi.fn(), spawnPty: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof ChildProcessModule>()),
+  spawn: spawnPrint,
+}));
+vi.mock('@lydell/node-pty', () => ({ spawn: spawnPty }));
 
-function plan(
-  action: 'exec' | 'resume',
-  coralEnv: Record<string, string>,
-  purpose: 'execution' | 'curation' = 'execution',
-) {
-  const common = {
-    access: TEST_CLAUDE_ACCESS,
-    baseEnv: {},
-    platform: 'linux',
-    hostRoot: '/plugin/bridge',
-    storage: { existsSync: () => true },
+const cwd = fixtureCanonicalWorkDir('/workspace');
+const hostInput = {
+  access: TEST_CLAUDE_ACCESS,
+  baseEnv: {},
+  platform: 'linux',
+  hostRoot: '/plugin/bridge',
+  storage: { existsSync: () => true },
+};
+
+function request(action: 'exec' | 'resume', coralEnv: Record<string, string>): ProviderRequest {
+  return {
+    jobId,
+    action,
+    cwd,
+    coralEnv,
+    prompt: 'next',
+    conversationRef: 'native-conversation',
+    bypassPermissions: false,
   };
-  return purpose === 'execution'
-    ? claudeAppServerLifecycle.planHost({
-        ...common,
-        purpose,
-        request: {
-          jobId,
-          action,
-          cwd,
-          coralEnv,
-          prompt: 'next',
-          conversationRef: 'native-conversation',
-          bypassPermissions: false,
-        },
-      })
-    : claudeAppServerLifecycle.planHost({ ...common, purpose, request: { cwd, prompt: 'curate' } });
 }
 
+function planExecution(action: 'exec' | 'resume', coralEnv: Record<string, string>) {
+  return claudeAppServerLifecycle.planHost({ ...hostInput, purpose: 'execution', request: request(action, coralEnv) });
+}
+
+function fingerprint(action: 'exec' | 'resume', coralEnv: Record<string, string>): string {
+  return hostFingerprintFromSpec(claudeAppServerLifecycle.compileStableHost(planExecution(action, coralEnv)));
+}
+
+async function openResumedSession(coralEnv: Record<string, string>): Promise<void> {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const replied = new Promise((resolve) => output.once('data', resolve));
+  createClaudeBrokerServer({
+    env: compileClaudeBrokerHost(planExecution('resume', coralEnv)).environment,
+    input,
+    output,
+    errorOutput: new PassThrough(),
+  }).start();
+  const params = mapSessionEnsureParams(
+    request('resume', coralEnv),
+    { sha256: (value) => `hash:${value}` },
+    { controllerEnv: {}, projectsRoot: TEST_CLAUDE_ACCESS.projectsRoot },
+  );
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/ensure', params })}\n`);
+  await replied;
+  input.destroy();
+}
+
+afterEach(() => vi.clearAllMocks());
+
 describe('Claude continuation transport', () => {
-  it.each(['workflow', 'discussion'])(
-    'selects the actual TUI broker/controller for a %s continuation',
-    async (owner) => {
-      const environments: Record<string, string>[] = [
-        { CORAL_OWNER: owner },
-        { CORAL_OWNER: owner, CORAL_CLAUDE_TRANSPORT: 'print' },
-      ];
-      for (const coralEnv of environments) {
-        const host = plan('resume', coralEnv);
-        const compiled = compileClaudeBrokerHost(host);
-        expect(compiled.transportMode).toBe('tui');
-        expect(compiled.environment.CORAL_CLAUDE_TRANSPORT).toBe('tui');
-        const initialSpec = claudeAppServerLifecycle.compileStableHost(plan('exec', coralEnv));
-        const continuedSpec = claudeAppServerLifecycle.compileStableHost(host);
-        expect(hostFingerprintFromSpec(continuedSpec)).not.toBe(hostFingerprintFromSpec(initialSpec));
-        const original = brokerPool.createBrokerSession;
-        let session: ClaudeBrokerSession | undefined;
-        const pool = vi.spyOn(brokerPool, 'createBrokerSession').mockImplementation((options) => {
-          session = original(options);
-          return session;
-        });
-        const bootstrapSignature = {
-          cwd,
-          permissionMode: 'default' as const,
-          systemPromptHash: 'system',
-          bootstrapConfigHash: 'bootstrap',
-        };
-        const tui = vi.spyOn(SingleSessionController.prototype, 'sessionEnsure').mockResolvedValue({
-          bootstrapSignature,
-          sessionId: 'native-conversation',
-          conversationRef: 'native-conversation',
-          activeTurnId: null,
-          initialized: true,
-        });
-        const print = vi
-          .spyOn(PrintSessionController.prototype, 'sessionEnsure')
-          .mockRejectedValue(new Error('Unexpected print controller.'));
-        const input = new PassThrough();
-        const output = new PassThrough();
-        const errors = new PassThrough();
-        createClaudeBrokerServer({ env: compiled.environment, input, output, errorOutput: errors });
-        if (session === undefined) throw new Error('Expected the real broker pool.');
-        await session.sessionEnsure({
-          ...bootstrapSignature,
-          projectsRoot: TEST_CLAUDE_ACCESS.projectsRoot,
-          conversationRef: 'native-conversation',
-          resumeExisting: true,
-        });
-        expect(tui).toHaveBeenCalledOnce();
-        expect(print).not.toHaveBeenCalled();
-        const args = buildClaudeChildArgs({
-          cwd,
-          conversationRef: 'native-conversation',
-          resume: true,
-          permissionMode: 'default',
-        });
-        expect(args).toEqual(['--resume', 'native-conversation']);
-        expect(args).not.toContain('-p');
-        await session.shutdown();
-        input.destroy();
-        output.destroy();
-        errors.destroy();
-        pool.mockRestore();
-        tui.mockRestore();
-        print.mockRestore();
-      }
+  const stopAtSpawn = () => {
+    throw new Error('stopped at spawn');
+  };
+
+  it.each<Record<string, string>>([{}, { CORAL_CLAUDE_TRANSPORT: 'print' }])(
+    'resumes through claude -p, on the host a first launch uses, under %o',
+    async (coralEnv) => {
+      spawnPrint.mockImplementation(stopAtSpawn);
+      await openResumedSession(coralEnv);
+      expect(spawnPty).not.toHaveBeenCalled();
+      expect(spawnPrint).toHaveBeenCalledOnce();
+      const [command, args] = spawnPrint.mock.calls[0] as [string, string[]];
+      expect(command).toBe('claude');
+      expect(args[0]).toBe('-p');
+      expect(args.slice(args.indexOf('--resume'))).toEqual(['--resume', 'native-conversation']);
+      expect(args).not.toContain('--session-id');
+      expect(fingerprint('resume', coralEnv)).toBe(fingerprint('exec', coralEnv));
     },
   );
 
-  it('preserves initial execution selection and curation print transport', () => {
-    expect(compileClaudeBrokerHost(plan('exec', {})).transportMode).toBe('print');
-    expect(compileClaudeBrokerHost(plan('exec', { CORAL_CLAUDE_TRANSPORT: 'tui' })).transportMode).toBe('tui');
-    expect(compileClaudeBrokerHost(plan('exec', {}, 'curation')).transportMode).toBe('print');
+  it('resumes through the PTY, on a host no print execution can share, when the caller selects tui', async () => {
+    const coralEnv = { CORAL_CLAUDE_TRANSPORT: 'tui' };
+    spawnPty.mockImplementation(stopAtSpawn);
+    await openResumedSession(coralEnv);
+    expect(spawnPrint).not.toHaveBeenCalled();
+    expect(spawnPty).toHaveBeenCalledOnce();
+    expect(spawnPty.mock.calls[0]?.slice(0, 2)).toEqual(['claude', ['--resume', 'native-conversation']]);
+    expect(fingerprint('resume', coralEnv)).not.toBe(fingerprint('resume', {}));
+  });
+
+  it('keeps curation on print', () => {
+    const host = claudeAppServerLifecycle.planHost({
+      ...hostInput,
+      purpose: 'curation',
+      request: { cwd, prompt: 'curate' },
+    });
+    expect(compileClaudeBrokerHost(host).transportMode).toBe('print');
   });
 });
