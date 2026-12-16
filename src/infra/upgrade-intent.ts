@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from './sync-open-flags.js';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -622,7 +623,7 @@ export async function quarantineCorruptUpgradeIntent(runDir: string): Promise<'q
     }
     lease.assertOwned();
     renameSync(upgradeIntentPath(runDir), join(runDir, `upgrade.v1.corrupt-${randomUUID()}.json`));
-    const directoryFd = openSync(runDir, 'r');
+    const directoryFd = openSync(runDir, SYNC_OPEN_FLAGS);
     try {
       fsyncSync(directoryFd);
     } finally {
@@ -736,7 +737,7 @@ function writeAtomic(path: string, value: unknown): void {
     closeSync(fd);
     fd = null;
     renameSync(stage, path);
-    const directoryFd = openSync(parent, 'r');
+    const directoryFd = openSync(parent, SYNC_OPEN_FLAGS);
     try {
       fsyncSync(directoryFd);
     } finally {

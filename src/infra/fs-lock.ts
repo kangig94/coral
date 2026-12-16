@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from './sync-open-flags.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -1036,7 +1037,7 @@ function tryPublishDiagnosticDirectoryLock(lockDir: string, deps: DirectoryLockD
   try {
     writeLockOwnerMarker(prepared, ownerToken, markerContent, deps.storage);
     for (const path of [lockOwnerMarkerPath(prepared, ownerToken), prepared]) {
-      const fd = openSync(path, 'r');
+      const fd = openSync(path, SYNC_OPEN_FLAGS);
       try {
         fsyncSync(fd);
       } finally {

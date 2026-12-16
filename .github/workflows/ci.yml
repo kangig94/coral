@@ -43,6 +43,10 @@ jobs:
           npm exec -- vitest run --config vitest/default.ts
           tests/unit/vitest/test-runner.test.ts
           tests/unit/support/memory-storage.test.ts
+          tests/unit/runtime/durable-storage.test.ts
+          tests/unit/jobs/terminal/artifact.test.ts
+          tests/unit/infra/fs-lock.test.ts
+          tests/unit/infra/upgrade-intent.test.ts
           tests/unit/transport/canonical-work-dir.test.ts
           tests/unit/coordinator/live/durable-transport.test.ts
           tests/unit/jobs/shell/launch-quiesce.test.ts

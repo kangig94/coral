@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from '../infra/sync-open-flags.js';
 import { createHostPressureMonitor } from '../infra/host-pressure.js';
 import { z } from 'zod';
 import {
@@ -424,7 +425,7 @@ function createRealStoragePort(platform: NodeJS.Platform): StoragePort {
           }
           return { kind: 'exists' };
         }
-        const parent = openSync(dirname(destination), 'r');
+        const parent = openSync(dirname(destination), SYNC_OPEN_FLAGS);
         try {
           fsyncSync(parent);
         } finally {
@@ -1671,7 +1672,7 @@ function writeAllSync(fd: number, buffer: Buffer): void {
 function syncDirectoryDurable(path: string): boolean {
   let dirFd: number | null = null;
   try {
-    dirFd = openSync(path, 'r');
+    dirFd = openSync(path, SYNC_OPEN_FLAGS);
     fsyncSync(dirFd);
     return true;
   } catch {
@@ -1690,7 +1691,7 @@ function syncDirectoryDurable(path: string): boolean {
 async function syncFileDataDurableAsync(path: string): Promise<boolean> {
   let file: Awaited<ReturnType<typeof openAsync>> | null = null;
   try {
-    file = await openAsync(path, 'r');
+    file = await openAsync(path, SYNC_OPEN_FLAGS);
     await file.datasync();
     return true;
   } catch {
@@ -1703,7 +1704,7 @@ async function syncFileDataDurableAsync(path: string): Promise<boolean> {
 async function syncDirectoryDurableAsync(path: string): Promise<boolean> {
   let directory: Awaited<ReturnType<typeof openAsync>> | null = null;
   try {
-    directory = await openAsync(path, 'r');
+    directory = await openAsync(path, SYNC_OPEN_FLAGS);
     await directory.sync();
     return true;
   } catch {

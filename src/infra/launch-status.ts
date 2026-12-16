@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from './sync-open-flags.js';
 import { backendLog } from './backend-log.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -350,7 +351,7 @@ function writeLaunchStatusFile(runDir: string, next: LaunchStatus, lease: Direct
   const temporary = join(runDir, `.launch-status-${randomUUID()}.tmp`);
   try {
     writeFileSync(temporary, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
-    const file = openSync(temporary, 'r');
+    const file = openSync(temporary, SYNC_OPEN_FLAGS);
     try {
       fsyncSync(file);
     } finally {
@@ -358,7 +359,7 @@ function writeLaunchStatusFile(runDir: string, next: LaunchStatus, lease: Direct
     }
     lease.assertOwned();
     renameSync(temporary, path);
-    const directory = openSync(dirname(path), 'r');
+    const directory = openSync(dirname(path), SYNC_OPEN_FLAGS);
     try {
       fsyncSync(directory);
     } finally {

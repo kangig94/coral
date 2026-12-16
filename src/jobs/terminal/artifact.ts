@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from '../../infra/sync-open-flags.js';
 import { dirname } from 'node:path';
 import type { JobTerminal } from '../records.js';
 import type { EventsRow } from '../../store/schema.js';
@@ -91,7 +92,7 @@ export function proveResultArtifactsDurable(
   if (pending === null) return false;
   const forced = new Set<string>();
   for (const [resultPath, stamp] of pending) {
-    const fd = storage.openSync(resultPath, 'r');
+    const fd = storage.openSync(resultPath, SYNC_OPEN_FLAGS);
     try {
       storage.fdatasyncSync(fd);
       if (durabilityStamp(storage.fstatSync(fd, { bigint: true }), jobsRoot) !== stamp) return false;

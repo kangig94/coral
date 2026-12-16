@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from '../infra/sync-open-flags.js';
 import { sameEpoch } from './epoch/identity.js';
 import { join, resolve } from 'node:path';
 
@@ -324,7 +325,7 @@ function reconstructWriterRecord(
 function quarantineWriterRecord(runtime: Runtime, location: ReturnType<typeof paths>): void {
   const quarantine = `${location.record}.corrupt-${runtime.ids.uuid()}`;
   runtime.storage.linkSync(location.record, quarantine);
-  const fd = runtime.storage.openSync(quarantine, 'r');
+  const fd = runtime.storage.openSync(quarantine, SYNC_OPEN_FLAGS);
   try {
     runtime.storage.fdatasyncSync(fd);
   } finally {

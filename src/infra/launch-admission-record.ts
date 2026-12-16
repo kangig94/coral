@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from './sync-open-flags.js';
 import { backendLog } from './backend-log.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -75,14 +76,14 @@ export function publishLaunchAdmission(runDir: string, admission: LaunchAdmissio
       mode: 0o600,
       flag: 'wx',
     });
-    const file = openSync(temporary, 'r');
+    const file = openSync(temporary, SYNC_OPEN_FLAGS);
     try {
       fsyncSync(file);
     } finally {
       closeSync(file);
     }
     renameSync(temporary, path);
-    const directory = openSync(dir, 'r');
+    const directory = openSync(dir, SYNC_OPEN_FLAGS);
     try {
       fsyncSync(directory);
     } finally {
@@ -195,7 +196,7 @@ function acquireLaunchLifetime(runDir: string, admission: LaunchAdmission): void
           renameSync(join(temporary, firstChunk), join(published, firstChunk));
           publicationParent = published;
         } else renameSync(temporary, published);
-        const directoryFd = openSync(publicationParent, 'r');
+        const directoryFd = openSync(publicationParent, SYNC_OPEN_FLAGS);
         try {
           fsyncSync(directoryFd);
         } finally {

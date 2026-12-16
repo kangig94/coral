@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from './sync-open-flags.js';
 import { sameEpoch } from '../store/epoch/identity.js';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -175,7 +176,7 @@ export function recordChildRoleCustodyIntent(
   const stageDir = join(ledgerDir, `.stage.${id}.${randomUUID()}`);
   mkdirSync(input.runDir, { recursive: true, mode: 0o700 });
   mkdirSync(ledgerDir, { recursive: true, mode: 0o700 });
-  const runFd = openSync(input.runDir, 'r');
+  const runFd = openSync(input.runDir, SYNC_OPEN_FLAGS);
   try {
     fsyncSync(runFd);
   } finally {
@@ -203,14 +204,14 @@ export function recordChildRoleCustodyIntent(
     } finally {
       closeSync(fd);
     }
-    const stageFd = openSync(stageDir, 'r');
+    const stageFd = openSync(stageDir, SYNC_OPEN_FLAGS);
     try {
       fsyncSync(stageFd);
     } finally {
       closeSync(stageFd);
     }
     renameSync(stageDir, dir);
-    const ledgerFd = openSync(ledgerDir, 'r');
+    const ledgerFd = openSync(ledgerDir, SYNC_OPEN_FLAGS);
     try {
       fsyncSync(ledgerFd);
     } finally {
@@ -377,7 +378,7 @@ export function recordCustodyPayloadEntry(
     closeSync(fd);
     fd = null;
     linkSync(stage, path);
-    const directoryFd = openSync(dirname(path), 'r');
+    const directoryFd = openSync(dirname(path), SYNC_OPEN_FLAGS);
     try {
       fsyncSync(directoryFd);
     } finally {
@@ -457,7 +458,7 @@ export function bindCustodyProcessTicket(
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST') || !acceptExisting()) throw error;
       return;
     }
-    const directoryFd = openSync(dirname(path), 'r');
+    const directoryFd = openSync(dirname(path), SYNC_OPEN_FLAGS);
     try {
       fsyncSync(directoryFd);
     } finally {
