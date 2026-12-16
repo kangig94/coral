@@ -4,7 +4,7 @@ import { executionRetryStatusSchema } from './records.js';
 import type { RecoveryObservation } from '../recovery/phase-observation.js';
 import { createHash } from 'node:crypto';
 import { sameEpoch, epochHoldDirectory, epochIdentity } from '../store/epoch/identity.js';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -47,6 +47,18 @@ import {
   type HistoricalSourceReader,
 } from './historical-reader.js';
 import type { RetentionRunBudget } from '../store/retention-outcome.js';
+import {
+  ABSENT_STAMP,
+  decodeRecoveryEvidence,
+  encodeRecoveryClaim,
+  encodeRecoveryEvidence,
+  identifiesRecord,
+  recoveryEvidenceFile,
+  UNOBSERVABLE_STAMP,
+  type JobRecoveryClaim,
+  type RecoveryEvidence,
+  type RecoveryEvidenceScope,
+} from './location-recovery-evidence.js';
 
 const RELEASE_PLAN_BATCH = 16;
 
@@ -209,45 +221,6 @@ const certificateSchema = z
     terminalHighWaterSeq: z.number().int().safe().nonnegative(),
   })
   .passthrough();
-const recoveryEvidenceVersion = 'v1';
-const recoveryEvidenceFile = `recovery-evidence.${recoveryEvidenceVersion}.json`;
-const recoveryDecoder = 'retained-current-1';
-const recoveryEvidencePayloadSchema = z.object({
-  version: z.literal(recoveryEvidenceVersion),
-  decoder: z.literal(recoveryDecoder),
-  fingerprint: z.string(),
-  jobsRoot: z.string(),
-  epochKey: z.string(),
-  revision: z.number().int().safe().nonnegative(),
-  journal: z.object({ seq: z.number().int().safe().nonnegative(), count: z.number().int().safe().nonnegative() }),
-  streams: z.array(
-    z.object({
-      stream_id: z.string(),
-      seq: z.number().int().safe().nonnegative(),
-      count: z.number().int().safe().nonnegative(),
-      opened: z.number().int().safe().nonnegative(),
-    }),
-  ),
-  directory: z.string(),
-  certificateStamp: z.string(),
-  jobs: z.array(
-    z.object({
-      jobId: z.string(),
-      seq: z.number().int().safe().nonnegative(),
-      count: z.number().int().safe().nonnegative(),
-      dependency: z.string(),
-      stamp: z.string(),
-    }),
-  ),
-});
-const recoveryEvidenceSchema = recoveryEvidencePayloadSchema.extend({
-  digest: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
-});
-type RecoveryEvidence = z.infer<typeof recoveryEvidenceSchema>;
-
 const unknownHoldSchema = z
   .object({
     version: z.literal('v1'),
@@ -331,6 +304,15 @@ function viewLocation(stored: StoredJobLocation): JobLocation {
     : location;
 }
 
+export function isCertifiable(location: JobLocation): boolean {
+  return (
+    hasReadableTerminalDetail(location) &&
+    location.pendingAdmission === undefined &&
+    location.openExecution === undefined &&
+    (location.executions === undefined || location.executions.length === location.latestExecution)
+  );
+}
+
 const omittedDetailKeys: Record<string, readonly string[]> = {
   status: [
     'bundleHash',
@@ -381,13 +363,16 @@ export type JobLocationSubject = Readonly<{ projectRoot: string; workDir: string
 export type JobLocationController = z.infer<typeof controllerSchema>;
 export type JobLocationCertificate = z.infer<typeof certificateSchema>;
 
-function atomicJson(runtime: Runtime, path: string, value: unknown): string {
-  const parent = dirname(path);
-  runtime.storage.mkdirSync(parent, { recursive: true, mode: 0o700 });
-  const raw = `${JSON.stringify(value)}\n`;
+function atomicText(runtime: Runtime, path: string, raw: string): void {
+  runtime.storage.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   if (!runtime.storage.writeAtomicDurableSync(path, raw, { mode: 0o600 })) {
     throw new Error(`Could not write job location record: ${path}`);
   }
+}
+
+function atomicJson(runtime: Runtime, path: string, value: unknown): string {
+  const raw = `${JSON.stringify(value)}\n`;
+  atomicText(runtime, path, raw);
   return raw;
 }
 
@@ -1110,25 +1095,30 @@ export class JobLocationIndex {
     const result: ReturnType<JobLocationIndex['scan']> = { readable: [], unreadable: [] };
     if (!this.runtime.storage.existsSync(dir)) return result;
     for (const name of this.runtime.storage.readdirSync(dir).filter((entry) => entry.endsWith('.json'))) {
-      let raw: unknown;
-      try {
-        const content = this.runtime.storage.readFileSync(join(dir, name), 'utf-8');
-        observation?.record('job-locations', { reads: 1 });
-        raw = JSON.parse(content) as unknown;
-      } catch (error: unknown) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
-        result.unreadable.push({ file: name, epochKey: null });
-        continue;
-      }
-      const parsed = locationSchema.safeParse(raw);
-      if (parsed.success) {
-        result.readable.push(viewLocation(parsed.data));
-        continue;
-      }
-      const named = z.object({ epochKey: z.string().min(1) }).safeParse(raw);
-      result.unreadable.push({ file: name, epochKey: named.success ? named.data.epochKey : null });
+      const record = this.readRecord(name, observation);
+      if (record?.kind === 'readable') result.readable.push(record.location);
+      else if (record !== null) result.unreadable.push({ file: name, epochKey: record.epochKey });
     }
     return result;
+  }
+
+  private readRecord(
+    name: string,
+    observation?: RecoveryObservation,
+  ): { kind: 'readable'; location: JobLocation } | { kind: 'unreadable'; epochKey: string | null } | null {
+    let raw: unknown;
+    try {
+      const content = this.runtime.storage.readFileSync(join(this.root, 'jobs', name), 'utf-8');
+      observation?.record('job-locations', { reads: 1 });
+      raw = JSON.parse(content) as unknown;
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+      return { kind: 'unreadable', epochKey: null };
+    }
+    const parsed = locationSchema.safeParse(raw);
+    if (parsed.success) return { kind: 'readable', location: viewLocation(parsed.data) };
+    const named = z.object({ epochKey: z.string().min(1) }).safeParse(raw);
+    return { kind: 'unreadable', epochKey: named.success ? named.data.epochKey : null };
   }
 
   *jobIds(): IterableIterator<string> {
@@ -1177,78 +1167,105 @@ export class JobLocationIndex {
     return this.withRevisionLock(epochKey, action);
   }
 
-  recoveryStamp(jobId?: string): string {
-    if (jobId === undefined) return this.recoveryDirectoryStamp();
-    const stamp = this.recoveryFileStamp(this.jobPath(jobId));
-    return stamp === 'absent' ? 'unobservable' : stamp;
-  }
-
-  private recoveryDirectoryStamp(): string {
-    try {
-      const stat = this.runtime.storage.lstatSync(join(this.root, 'jobs'), { bigint: true });
-      if (!stat.isDirectory()) return 'unobservable';
-      return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.birthtimeNs}`;
-    } catch {
-      return 'unobservable';
-    }
-  }
-
   private recoveryFileStamp(path: string): string {
     try {
       const stat = this.runtime.storage.lstatSync(path, { bigint: true });
-      if (!stat.isFile()) return 'unobservable';
+      if (!stat.isFile()) return UNOBSERVABLE_STAMP;
       return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.birthtimeNs}`;
     } catch (error: unknown) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return 'absent';
-      return 'unobservable';
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return ABSENT_STAMP;
+      return UNOBSERVABLE_STAMP;
     }
   }
 
-  recoveryEvidence(epochKey: string): RecoveryEvidence | null {
+  private recoveryEvidenceScope(epochKey: string): RecoveryEvidenceScope {
+    return {
+      fingerprint: this.currentFingerprint,
+      jobsRoot: this.jobsRoot,
+      epochKey,
+      certificate: this.recoveryFileStamp(this.epochPath(epochKey, 'certificate.v1.json')),
+    };
+  }
+
+  recoveryEvidence(epochKey: string): ReturnType<typeof decodeRecoveryEvidence> {
     try {
-      const evidence = optionalJson(
-        this.runtime,
-        this.epochPath(epochKey, recoveryEvidenceFile),
-        recoveryEvidenceSchema,
-      );
-      if (evidence === null) return null;
-      const { digest, ...payload } = evidence;
-      if (digest !== createHash('sha256').update(JSON.stringify(payload)).digest('hex')) return null;
-      return evidence.fingerprint === this.currentFingerprint &&
-        evidence.epochKey === epochKey &&
-        evidence.jobsRoot === this.jobsRoot &&
-        evidence.certificateStamp !== 'unobservable' &&
-        evidence.certificateStamp === this.recoveryFileStamp(this.epochPath(epochKey, 'certificate.v1.json'))
-        ? evidence
-        : null;
+      const raw = this.runtime.storage.readFileSync(this.epochPath(epochKey, recoveryEvidenceFile), 'utf-8');
+      return decodeRecoveryEvidence(raw, this.recoveryEvidenceScope(epochKey));
     } catch {
       return null;
     }
   }
 
-  recordRecoveryEvidence(
+  recordRecoveryEvidence(epochKey: string, evidence: RecoveryEvidence): void {
+    const path = this.epochPath(epochKey, recoveryEvidenceFile);
+    const raw = encodeRecoveryEvidence(this.recoveryEvidenceScope(epochKey), evidence);
+    if (this.runtime.storage.existsSync(path) && this.runtime.storage.readFileSync(path, 'utf-8') === raw) return;
+    atomicText(this.runtime, path, raw);
+  }
+
+  /** The caller must have written the location from `claim`'s journal position under the same recovery guard. */
+  claimRecovery(epochKey: string, claim: Omit<JobRecoveryClaim, 'stamp'>): JobRecoveryClaim {
+    const stamped = { ...claim, stamp: this.recoveryFileStamp(this.jobPath(claim.jobId)) };
+    if (identifiesRecord(stamped.stamp)) this.appendRecoveryClaim(epochKey, { kind: 'job', ...stamped });
+    return stamped;
+  }
+
+  /** Losing a claim costs its job one verification at the next start, so it never fails the write it describes. */
+  private appendRecoveryClaim(epochKey: string, claim: Parameters<typeof encodeRecoveryClaim>[0]): void {
+    try {
+      const path = this.epochPath(epochKey, recoveryEvidenceFile);
+      // Never create the file here: a claim means nothing without the header that scopes it.
+      if (!this.runtime.storage.existsSync(path)) return;
+      // A torn last line has no newline of its own, and must not take this claim with it.
+      this.runtime.storage.appendFileSync(path, `\n${encodeRecoveryClaim(claim)}`);
+    } catch (error: unknown) {
+      backendLog.warn(
+        `Job recovery evidence was not recorded: ${String(error)}; successor=verification at the next coordinator start.`,
+      );
+    }
+  }
+
+  /** Each stamp must be taken before its record is read, so a write in between leaves the evidence behind the file. */
+  recoveryInventory(
     epochKey: string,
-    jobs: RecoveryEvidence['jobs'],
-    journal: RecoveryEvidence['journal'],
-    streams: RecoveryEvidence['streams'],
-  ): void {
-    const evidence = recoveryEvidencePayloadSchema.parse({
-      version: recoveryEvidenceVersion,
-      journal,
-      streams,
-      decoder: recoveryDecoder,
-      jobsRoot: this.jobsRoot,
-      fingerprint: this.currentFingerprint,
-      epochKey,
-      revision: this.revision(epochKey),
-      directory: this.recoveryStamp(),
-      certificateStamp: this.recoveryFileStamp(this.epochPath(epochKey, 'certificate.v1.json')),
-      jobs,
-    });
-    atomicJson(this.runtime, this.epochPath(epochKey, recoveryEvidenceFile), {
-      ...evidence,
-      digest: createHash('sha256').update(JSON.stringify(evidence)).digest('hex'),
-    });
+    claimed: RecoveryEvidence,
+    observation?: RecoveryObservation,
+  ): {
+    verified: Map<string, JobRecoveryClaim>;
+    unverified: JobLocation[];
+    foreign: Map<string, string>;
+    unreadable: boolean;
+  } {
+    const verified = new Map<string, JobRecoveryClaim>();
+    const unverified: JobLocation[] = [];
+    const foreign = new Map<string, string>();
+    let unreadable = false;
+    const dir = join(this.root, 'jobs');
+    if (!this.runtime.storage.existsSync(dir)) return { verified, unverified, foreign, unreadable };
+    const claims = new Map([...claimed.jobs.values()].map((claim) => [basename(this.jobPath(claim.jobId)), claim]));
+    for (const name of this.runtime.storage
+      .readdirSync(dir)
+      .filter((entry) => entry.endsWith('.json'))
+      .sort()) {
+      const stamp = this.recoveryFileStamp(join(dir, name));
+      if (stamp === ABSENT_STAMP) continue;
+      const observable = identifiesRecord(stamp);
+      const claim = claims.get(name);
+      if (observable && claim?.stamp === stamp) {
+        verified.set(claim.jobId, claim);
+        continue;
+      }
+      if (observable && claimed.foreign.get(name) === stamp) {
+        foreign.set(name, stamp);
+        continue;
+      }
+      const record = this.readRecord(name, observation);
+      if (record === null) continue;
+      if (record.kind === 'unreadable') unreadable ||= record.epochKey === null || sameEpoch(record.epochKey, epochKey);
+      else if (sameEpoch(record.location.epochKey, epochKey)) unverified.push(record.location);
+      else if (observable) foreign.set(name, stamp);
+    }
+    return { verified, unverified, foreign, unreadable };
   }
 
   certify(
@@ -1261,30 +1278,29 @@ export class JobLocationIndex {
       if (this.unknownLocationHold(epochKey) !== null) return null;
       if (this.locationsUnreadable.some((entry) => entry.epochKey === null || sameEpoch(entry.epochKey, epochKey)))
         return null;
-      if (
-        locations.some(
-          (location) =>
-            !hasReadableTerminalDetail(location) ||
-            location.pendingAdmission !== undefined ||
-            location.openExecution !== undefined ||
-            (location.executions !== undefined && location.executions.length !== location.latestExecution),
-        )
-      ) {
-        return null;
-      }
-      const revision =
-        optionalJson(this.runtime, this.epochPath(epochKey, 'revision.v1.json'), revisionSchema)?.revision ?? 0;
-      const previous = optionalJson(this.runtime, this.epochPath(epochKey, 'certificate.v1.json'), certificateSchema);
+      if (!locations.every(isCertifiable)) return null;
+      return this.recordCertificate(
+        epochKey,
+        locations.map((location) => location.jobId),
+        terminalHighWaterSeq,
+      );
+    });
+  }
+
+  /** The caller must have found every location of this epoch certifiable under the same recovery guard. */
+  recordCertificate(epochKey: string, jobIds: readonly string[], terminalHighWaterSeq: number): JobLocationCertificate {
+    return this.withRevisionLock(epochKey, () => {
+      const path = this.epochPath(epochKey, 'certificate.v1.json');
+      const previous = optionalJson(this.runtime, path, certificateSchema);
       const certificate = certificateSchema.parse({
         ...previous,
         version: 'v1',
         epochKey,
-        revision,
-        jobIds: locations.map((location) => location.jobId).sort(),
+        revision: this.revision(epochKey),
+        jobIds: [...jobIds].sort(),
         terminalHighWaterSeq,
       });
-      if (!isDeepStrictEqual(previous, certificate))
-        atomicJson(this.runtime, this.epochPath(epochKey, 'certificate.v1.json'), certificate);
+      if (!isDeepStrictEqual(previous, certificate)) atomicJson(this.runtime, path, certificate);
       return certificate;
     });
   }
@@ -1626,6 +1642,7 @@ export class JobLocationIndex {
         ) {
           mutate(() =>
             this.withRevisionLock(location.epochKey, () => {
+              const from = this.recoveryFileStamp(join(dir, name));
               const current = optionalJson(this.runtime, join(dir, name), locationSchema, budget.observation);
               if (current === null) return;
               const location = viewLocation(current);
@@ -1645,7 +1662,12 @@ export class JobLocationIndex {
                 }),
               }));
               const next = { ...current, detail, ...(executions === undefined ? {} : { executions }) };
-              if (!isDeepStrictEqual(current, next)) atomicJson(this.runtime, join(dir, name), next);
+              if (isDeepStrictEqual(current, next)) return;
+              atomicJson(this.runtime, join(dir, name), next);
+              // A claim may follow a rewrite only while the rewrite preserves everything the claim certified.
+              const to = this.recoveryFileStamp(join(dir, name));
+              if (identifiesRecord(from) && identifiesRecord(to))
+                this.appendRecoveryClaim(location.epochKey, { kind: 'restamp', jobId: location.jobId, from, to });
             }),
           );
         }

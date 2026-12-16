@@ -1,5 +1,6 @@
 import { RecoveryQuarantineStore } from '#src/recovery/quarantine.js';
 import { appendJobExecutionOutcomeAccepted } from '#src/jobs/terminal/recording.js';
+import { backendLog } from '#src/infra/backend-log.js';
 import { sha256Hex } from '#src/infra/hash.js';
 import * as retained from '#src/jobs/retained-current.js';
 import {
@@ -17,7 +18,8 @@ import { JobLocationIndex } from '#src/jobs/location-index.js';
 import { currentCoralStoreFormat } from '#src/store-format.js';
 import { renderWorkflowReport } from '#src/workflow/result-report.js';
 import { afterEach, expect, it, vi } from 'vitest';
-import { recoverJobLocations } from '#src/jobs/location-recovery.js';
+import { certifyJobLocation, recoverJobLocations } from '#src/jobs/location-recovery.js';
+import { pruneJobProgress } from '#src/jobs/progress-retention.js';
 import { createTerminalExportFixture, TERMINAL_EXPORT_CUTOFF } from '#tests/helpers/terminal-export.js';
 import { initTestJob, testConversationFacet } from '#tests/helpers/session.js';
 import { commitJobTerminal } from '#tests/helpers/job-commits.js';
@@ -25,6 +27,30 @@ import { loadReleasedBuild } from '#tests/helpers/released-build.js';
 import { requestedExecution } from '#tests/helpers/job-executions.js';
 
 afterEach(() => vi.restoreAllMocks());
+
+function evidencePath(root: string): string {
+  const epochs = join(root, 'job-locations.v1', 'epochs');
+  const name = readdirSync(epochs, { recursive: true })
+    .map(String)
+    .find((entry) => entry.endsWith('recovery-evidence.v2.jsonl'));
+  if (name === undefined) throw new Error('Fixture recovery recorded no evidence');
+  return join(epochs, name);
+}
+
+function rewriteEvidence(path: string, edit: (line: Record<string, unknown>) => Record<string, unknown> | null): void {
+  const lines = readFileSync(path, 'utf8')
+    .trimEnd()
+    .split('\n')
+    .flatMap((raw) => {
+      const { digest: _digest, ...line } = JSON.parse(raw) as Record<string, unknown>;
+      const edited = edit(line);
+      return edited === null ? [] : [`${JSON.stringify({ digest: sha256Hex(JSON.stringify(edited)), ...edited })}\n`];
+    });
+  writeFileSync(path, lines.join(''));
+}
+
+const compactFully = (index: JobLocationIndex) =>
+  index.compactTerminalRecords('', { canContinue: () => true, record: () => {} }, (operation) => operation());
 
 it('an undecodable launch row cannot stop recovery of the rows after it', () => {
   const f = createTerminalExportFixture();
@@ -69,20 +95,10 @@ it.each(['missing', 'corrupt', 'fingerprint'])('rebuilds an index with %s recove
   try {
     f.complete();
     recoverJobLocations(f.index, f.epochKey, f.store);
-    const epochs = join(f.root, 'job-locations.v1', 'epochs');
-    const marker = readdirSync(epochs, { recursive: true })
-      .map(String)
-      .find((name) => name.endsWith('recovery-evidence.v1.json'))!;
-    const path = join(epochs, marker);
+    const path = evidencePath(f.root);
     if (state === 'missing') unlinkSync(path);
     else if (state === 'corrupt') writeFileSync(path, '{');
-    else {
-      const raw = JSON.parse(readFileSync(path, 'utf8'));
-      raw.fingerprint = 'foreign';
-      delete raw.digest;
-      raw.digest = sha256Hex(JSON.stringify(raw));
-      writeFileSync(path, JSON.stringify(raw));
-    }
+    else rewriteEvidence(path, (line) => (line.kind === 'evidence' ? { ...line, fingerprint: 'foreign' } : line));
     const record = vi.spyOn(f.index, 'recordExecutionDetails');
     recoverJobLocations(f.index, f.epochKey, f.store);
     expect(record).toHaveBeenCalledTimes(1);
@@ -261,18 +277,8 @@ it('does not retire a journal-opened active job for a self-consistent cache inve
     stored.future = { opaque: 'must survive recovery' };
     writeFileSync(f.locationPath, JSON.stringify(stored));
     recoverJobLocations(f.index, f.epochKey, f.store);
-    const epochs = join(f.root, 'job-locations.v1', 'epochs');
-    const marker = readdirSync(epochs, { recursive: true })
-      .map(String)
-      .find((name) => name.endsWith('recovery-evidence.v1.json'))!;
-    const path = join(epochs, marker);
-    const raw = JSON.parse(readFileSync(path, 'utf8'));
-    raw.streams.find((stream: { stream_id: string }) => stream.stream_id === f.jobId).opened = 0;
-    raw.jobs = [];
-    delete raw.digest;
-    raw.digest = sha256Hex(JSON.stringify(raw));
-    writeFileSync(path, JSON.stringify(raw));
-    expect(f.index.recoveryEvidence(f.epochKey)).not.toBeNull();
+    rewriteEvidence(evidencePath(f.root), (line) => (line.kind === 'job' ? null : line));
+    expect(f.index.recoveryEvidence(f.epochKey)?.jobs.size).toBe(0);
     f.store.appendProgress(f.jobId, 'progress after certification');
     const retire = vi.spyOn(f.index, 'retireNeverAccepted');
     recoverJobLocations(f.index, f.epochKey, f.store);
@@ -292,14 +298,11 @@ it('reconstructs unchanged history when the integrity digest is tampered with', 
   try {
     f.complete();
     recoverJobLocations(f.index, f.epochKey, f.store);
-    const epochs = join(f.root, 'job-locations.v1', 'epochs');
-    const marker = readdirSync(epochs, { recursive: true })
-      .map(String)
-      .find((name) => name.endsWith('recovery-evidence.v1.json'))!;
-    const path = join(epochs, marker);
-    const raw = JSON.parse(readFileSync(path, 'utf8'));
-    raw.digest = '0'.repeat(64);
-    writeFileSync(path, JSON.stringify(raw));
+    const path = evidencePath(f.root);
+    writeFileSync(
+      path,
+      readFileSync(path, 'utf8').replaceAll(/"digest":"[a-f0-9]{64}"/g, `"digest":"${'0'.repeat(64)}"`),
+    );
     const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
     recoverJobLocations(f.index, f.epochKey, f.store);
     expect(load.mock.calls.map((call) => call[2])).toEqual([f.jobId]);
@@ -309,46 +312,227 @@ it('reconstructs unchanged history when the integrity digest is tampered with', 
   }
 });
 
-it.each(['omitted-opened-job', 'stream-count', 'stream-seq', 'journal-count', 'journal-seq', 'missing-digest'])(
-  'falls back to full reconstruction for %s checkpoint evidence',
+it.each(['omitted', 'seq', 'retained', 'dependency', 'stamp'])(
+  'reconstructs only the job whose claim has a wrong or missing %s',
   (corruption) => {
     const f = createTerminalExportFixture();
     try {
       f.complete();
+      const intactId = '90000000-0000-4000-8000-000000000002';
+      initTestJob(f.store, {
+        jobId: intactId,
+        projectRoot: f.root,
+        backendNamespace: 'fixture',
+        conversation: testConversationFacet('claude', f.root),
+      });
       recoverJobLocations(f.index, f.epochKey, f.store);
-      const epochs = join(f.root, 'job-locations.v1', 'epochs');
-      const marker = readdirSync(epochs, { recursive: true })
-        .map(String)
-        .find((name) => name.endsWith('recovery-evidence.v1.json'))!;
-      const path = join(epochs, marker);
-      const raw = JSON.parse(readFileSync(path, 'utf8'));
-      if (corruption === 'omitted-opened-job') {
-        raw.streams[0].opened = 0;
-        raw.jobs = [];
-      }
-      if (corruption === 'stream-count') {
-        raw.streams[0].count++;
-        raw.jobs[0].count++;
-      }
-      if (corruption === 'stream-seq') {
-        raw.streams[0].seq = 0;
-        raw.jobs[0].seq = 0;
-      }
-      if (corruption === 'journal-count') raw.journal.count++;
-      if (corruption === 'journal-seq') raw.journal.seq++;
-      delete raw.digest;
-      if (corruption !== 'missing-digest') raw.digest = sha256Hex(JSON.stringify(raw));
-      writeFileSync(path, JSON.stringify(raw));
-      expect(f.index.recoveryEvidence(f.epochKey) === null).toBe(corruption === 'missing-digest');
+      rewriteEvidence(evidencePath(f.root), (line) => {
+        if (line.kind !== 'job' || line.jobId !== f.jobId) return line;
+        if (corruption === 'omitted') return null;
+        const value = line[corruption];
+        return { ...line, [corruption]: typeof value === 'number' ? value - 1 : 'forged' };
+      });
       const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
       recoverJobLocations(f.index, f.epochKey, f.store);
       expect(load.mock.calls.map((call) => call[2])).toEqual([f.jobId]);
       expect(f.index.execution(f.jobId, 1)?.detail.exit?.content).toBe('canonical result');
+      load.mockClear();
+      recoverJobLocations(f.index, f.epochKey, f.store);
+      expect(load).not.toHaveBeenCalled();
     } finally {
       f.close();
     }
   },
 );
+
+it('does not treat a job as unchanged after it lost a journal event retention never deletes', () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.complete();
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    f.db.prepare("DELETE FROM events WHERE stream_id = ? AND type = 'job.execution.outcome.accepted'").run(f.jobId);
+    expect(() => recoverJobLocations(f.index, f.epochKey, f.store)).toThrow();
+    expect(f.index.unknownLocationHold(f.epochKey)).not.toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+it('keeps a claim through progress pruning and terminal compaction, and leaves the compacted record alone', async () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.store.appendProgress(f.jobId, 'progress retention will prune');
+    f.complete();
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(f.index.execution(f.jobId, 1)?.detail.events.map((event) => event.type)).toEqual(['progress', 'terminal']);
+
+    expect(await compactFully(f.index)).toBe('');
+    const compacted = readFileSync(f.locationPath, 'utf8');
+    expect(f.index.execution(f.jobId, 1)?.detail.events.map((event) => event.type)).toEqual(['terminal']);
+    const record = vi.fn();
+    await pruneJobProgress({
+      db: f.db,
+      readCtx: f.store,
+      cutoff: Number.MAX_SAFE_INTEGER,
+      afterSeq: 0,
+      budget: { canContinue: () => true, record },
+    });
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ kind: 'deleted', count: 1 }));
+
+    const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(load).not.toHaveBeenCalled();
+    expect(readFileSync(f.locationPath, 'utf8')).toBe(compacted);
+    expect(f.index.certificate(f.epochKey)?.jobIds).toEqual([f.jobId]);
+  } finally {
+    f.close();
+  }
+});
+
+it('does not carry a claim through compaction of a record that changed after it was certified', async () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.store.appendProgress(f.jobId, 'progress');
+    f.complete();
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    writeFileSync(
+      f.locationPath,
+      readFileSync(f.locationPath, 'utf8').replaceAll('canonical result', 'CORRUPTED result'),
+    );
+    expect(await compactFully(f.index)).toBe('');
+    const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(load.mock.calls.map((call) => call[2])).toEqual([f.jobId]);
+    expect(f.index.execution(f.jobId, 1)?.detail.exit?.content).toBe('canonical result');
+  } finally {
+    f.close();
+  }
+});
+
+it('trusts no claim while the epoch holds unknown locations', () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.complete();
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    f.index.holdUnknownLocations(f.epochKey, 'a location could not be proven');
+    const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(load.mock.calls.map((call) => call[2])).toEqual([f.jobId]);
+    expect(f.index.unknownLocationHold(f.epochKey)).toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+it('resumes a first recovery that was killed part-way from the claims it had already made', () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.complete();
+    const interruptedId = '90000000-0000-4000-8000-000000000002';
+    const unreachedId = '90000000-0000-4000-8000-000000000003';
+    for (const jobId of [interruptedId, unreachedId])
+      initTestJob(f.store, {
+        jobId,
+        projectRoot: f.root,
+        backendNamespace: 'fixture',
+        conversation: testConversationFacet('claude', f.root),
+      });
+    const rebuild = retained.loadRetainedCurrentJob;
+    let evidenceAtKill = '';
+    const load = vi.spyOn(retained, 'loadRetainedCurrentJob').mockImplementation((...args) => {
+      if (args[2] === interruptedId) evidenceAtKill = readFileSync(evidencePath(f.root), 'utf8');
+      return rebuild(...args);
+    });
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    // A certificate minted after the kill would void the evidence that survived it.
+    expect(f.index.certificate(f.epochKey)).toBeNull();
+    writeFileSync(evidencePath(f.root), evidenceAtKill);
+
+    load.mockClear();
+    const nextBoot = new JobLocationIndex(
+      f.runtime,
+      f.root,
+      renderWorkflowReport,
+      currentCoralStoreFormat().fingerprint,
+    );
+    recoverJobLocations(nextBoot, f.epochKey, f.store);
+    expect(load.mock.calls.map((call) => call[2])).toEqual([interruptedId, unreachedId]);
+  } finally {
+    f.close();
+  }
+});
+
+it('loses only the claim on a torn line, not the one appended after it, and reports the loss once', () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.complete();
+    const tornId = '90000000-0000-4000-8000-000000000002';
+    const appendedId = '90000000-0000-4000-8000-000000000003';
+    const open = (jobId: string) =>
+      initTestJob(f.store, {
+        jobId,
+        projectRoot: f.root,
+        backendNamespace: 'fixture',
+        conversation: testConversationFacet('claude', f.root),
+      });
+    open(tornId);
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    const path = evidencePath(f.root);
+    writeFileSync(path, readFileSync(path, 'utf8').slice(0, -20));
+    open(appendedId);
+    certifyJobLocation(f.index, f.epochKey, f.db, appendedId);
+    const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
+    const warn = vi.spyOn(backendLog, 'warn').mockImplementation(() => undefined);
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(load.mock.calls.map((call) => call[2])).toEqual([tornId]);
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('dropped=1;')]]);
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(warn).toHaveBeenCalledOnce();
+  } finally {
+    f.close();
+  }
+});
+
+it('still settles an admission that was pending when its job was certified', () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.complete();
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    f.index.withRecoveryGuard(f.epochKey, () => {
+      f.index.prepareAdmission(f.jobId, 2, f.epochKey, {
+        projectRoot: f.root,
+        workDir: f.root,
+        jobKind: 'provider',
+      });
+      certifyJobLocation(f.index, f.epochKey, f.db, f.jobId);
+    });
+    expect(f.index.read(f.jobId)?.pendingAdmission).toMatchObject({ execution: 2 });
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(f.index.read(f.jobId)?.pendingAdmission).toBeUndefined();
+    expect(f.index.certificate(f.epochKey)?.jobIds).toEqual([f.jobId]);
+  } finally {
+    f.close();
+  }
+});
+
+it('runs one full pass over the previous evidence generation and leaves that file to the build that owns it', () => {
+  const f = createTerminalExportFixture();
+  try {
+    f.complete();
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    const path = evidencePath(f.root);
+    const previous = path.replace('recovery-evidence.v2.jsonl', 'recovery-evidence.v1.json');
+    unlinkSync(path);
+    writeFileSync(previous, '{"version":"v1"}\n');
+    const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    recoverJobLocations(f.index, f.epochKey, f.store);
+    expect(load).toHaveBeenCalledOnce();
+    expect(readFileSync(previous, 'utf8')).toBe('{"version":"v1"}\n');
+  } finally {
+    f.close();
+  }
+});
 
 it('retires only locations whose job.opened evidence is absent from the journal', () => {
   const f = createTerminalExportFixture();
@@ -461,16 +645,7 @@ it('reconstructs history for an incompatible marker version with a valid digest'
   try {
     f.complete();
     recoverJobLocations(f.index, f.epochKey, f.store);
-    const epochs = join(f.root, 'job-locations.v1', 'epochs');
-    const marker = readdirSync(epochs, { recursive: true })
-      .map(String)
-      .find((name) => name.endsWith('recovery-evidence.v1.json'))!;
-    const path = join(epochs, marker);
-    const raw = JSON.parse(readFileSync(path, 'utf8'));
-    raw.version = 'v99';
-    delete raw.digest;
-    raw.digest = sha256Hex(JSON.stringify(raw));
-    writeFileSync(path, JSON.stringify(raw));
+    rewriteEvidence(evidencePath(f.root), (line) => (line.kind === 'evidence' ? { ...line, version: 'v99' } : line));
     const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
     recoverJobLocations(f.index, f.epochKey, f.store);
     expect(load.mock.calls.map((call) => call[2])).toEqual([f.jobId]);

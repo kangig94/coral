@@ -1,7 +1,8 @@
 import { currentCoralStoreFormat } from '#src/store-format.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { JobLocationIndex } from '#src/jobs/location-index.js';
-import { recoverJobLocations } from '#src/jobs/location-recovery.js';
+import { certifyJobLocation, recoverJobLocations } from '#src/jobs/location-recovery.js';
+import * as retained from '#src/jobs/retained-current.js';
 import { createRetentionFixture } from '#tests/helpers/storage-retention.js';
 import { testConversationFacet, initTestJob } from '#tests/helpers/session.js';
 import { commitJobTerminal } from '#tests/helpers/job-commits.js';
@@ -35,7 +36,6 @@ it('recovers execution evidence and writes nothing on an unchanged second boot',
     durationMs: 1,
   });
   const locationReads = vi.spyOn(f.runtime.storage, 'readFileSync');
-  const locations = vi.spyOn(index, 'locationsFor');
   const capture = vi.spyOn(index, 'recordExecutionDetails');
   const record = vi.fn();
   recoverJobLocations(index, 'epoch', f.store, { record });
@@ -48,7 +48,6 @@ it('recovers execution evidence and writes nothing on an unchanged second boot',
   );
   expect(actualLocationReads).toBeGreaterThan(0);
   expect(reportedLocationReads).toBe(actualLocationReads);
-  expect(locations).toHaveBeenCalledWith('epoch', { record });
   expect(record).toHaveBeenCalledWith('job-locations', { reads: 1 });
   expect(capture).toHaveBeenCalledTimes(2);
   expect(index.read('10000000-0000-4000-8000-000000000001')?.detail).toMatchObject({
@@ -149,3 +148,66 @@ it('retains diagnostics from stored progress rows that replay filters out', () =
     value: { events: [] },
   });
 });
+
+it.each([20, 80])(
+  'a boot after normal running verifies only what changed, whatever the history (%s jobs)',
+  (history) => {
+    const f = createRetentionFixture();
+    fixtures.push(f);
+    const index = new JobLocationIndex(
+      f.runtime,
+      f.runtime.paths.coral.generation.dataRoot,
+      undefined,
+      currentCoralStoreFormat().fingerprint,
+    );
+    const endJob = (ordinal: number): string => {
+      const jobId = `10000000-0000-4000-8000-${String(ordinal).padStart(12, '0')}`;
+      initTestJob(f.store, {
+        jobId,
+        conversation: testConversationFacet('codex'),
+        projectRoot: '/workspace',
+        backendNamespace: 'test',
+      });
+      for (let step = 0; step < 10; step++) f.store.appendProgress(jobId, `step ${step}`);
+      commitJobTerminal(f.store, jobId, 1, { content: 'done', outcome: { kind: 'completed' }, durationMs: 1 });
+      return jobId;
+    };
+    const jobs = Array.from({ length: history }, (_, ordinal) => endJob(ordinal));
+    index.register('retired-epoch-job', 'previous-epoch', {
+      projectRoot: '/workspace',
+      workDir: '/workspace',
+      jobKind: 'provider',
+    });
+    recoverJobLocations(index, 'epoch', f.store);
+
+    const added = [history, history + 1, history + 2].map(endJob);
+    const touched = jobs[0];
+    index.markUncertified(touched);
+    const certified = endJob(history + 3);
+    certifyJobLocation(index, 'epoch', f.db, certified);
+
+    const load = vi.spyOn(retained, 'loadRetainedCurrentJob');
+    const boot = () => {
+      const counts: Record<string, { subjects: number; reads: number }> = {};
+      recoverJobLocations(index, 'epoch', f.store, {
+        record: (source, { subjects = 0, reads = 0 }) => {
+          counts[source] ??= { subjects: 0, reads: 0 };
+          counts[source].subjects += subjects;
+          counts[source].reads += reads;
+        },
+      });
+      return counts;
+    };
+    const changed = boot();
+    expect(load.mock.calls.map((call) => call[2])).toEqual([touched, ...added]);
+    expect(changed['job-locations'].subjects).toBe(4);
+    expect(changed['job-locations'].reads).toBeLessThanOrEqual(5 * 4);
+    expect(index.certificate('epoch')?.jobIds).toHaveLength(history + 4);
+
+    load.mockClear();
+    const unchanged = boot();
+    expect(load).not.toHaveBeenCalled();
+    expect(unchanged['job-locations']).toEqual({ subjects: 0, reads: 0 });
+    expect(unchanged['job-location-sources'].reads).toBeLessThanOrEqual(3 * (history + 4) + 1);
+  },
+);
