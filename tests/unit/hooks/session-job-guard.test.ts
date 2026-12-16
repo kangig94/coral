@@ -201,6 +201,16 @@ describe('session job guard', () => {
     );
   });
 
+  it('session job guard: leaves out exactly the executions a wait was just started for', async () => {
+    const stopWith = (...executions: unknown[]) =>
+      stop({ hook_event_name: 'Stop', session_id: 'session-1', cwd: root, coral_waited_executions: executions });
+    state.exec.mockReturnValue(JSON.stringify([job('job-1'), job('job-2', 2)]));
+    expect(await stopWith({ jobId: 'job-1', execution: 1 }, { jobId: 'job-2', execution: 2 })).toBeNull();
+    expect((await stopWith({ jobId: 'job-1', execution: 1 }, { jobId: 'job-2', execution: 1 }, null))?.reason).toBe(
+      `1 Coral job(s) launched in this session are still running with no wait attached. Run ${plainWait('job-2')} to wait for them.`,
+    );
+  });
+
   it('session job guard: caps each wait command at the CLI batch limit', async () => {
     const ids = Array.from({ length: MAX_WAIT_JOB_IDS + 1 }, (_, index) => `job-${index}`);
     state.exec.mockReturnValue(JSON.stringify(ids.map((id) => job(id))));
