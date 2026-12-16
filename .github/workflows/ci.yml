@@ -47,6 +47,7 @@ jobs:
           tests/unit/coordinator/live/durable-transport.test.ts
           tests/unit/jobs/shell/launch-quiesce.test.ts
           tests/unit/provider-proxy/guardian-outbound-schema.test.ts
+          tests/unit/cli/format/jobs-send.test.ts
           tests/invariants/no-carrier-observation-in-action-paths.test.ts
 
   build-and-test:

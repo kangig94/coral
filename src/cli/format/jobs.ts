@@ -747,6 +747,18 @@ function renderCommandInputTokens(inputTokens: readonly string[]): string {
 
 /** Shell parsing must preserve an argument without expansion or token splitting. */
 function quoteCommandArgument(value: string): string {
+  if (process.platform === 'win32') {
+    if (/^[a-zA-Z0-9_./:+=-]+$/.test(value)) return value;
+    // PowerShell treats curly quotes as delimiters too. Keep printed commands on one line.
+    if (/[\r\n\u2018-\u201b]/.test(value)) {
+      const escaped = value
+        .replace(/[`$"\u201c-\u201f]/g, '`$&')
+        .replace(/\r/g, '`r')
+        .replace(/\n/g, '`n');
+      return `"${escaped}"`;
+    }
+    return `'${value.replace(/'/g, "''")}'`;
+  }
   if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(value)) return value;
   if (/[\r\n]/.test(value)) {
     return `$'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;

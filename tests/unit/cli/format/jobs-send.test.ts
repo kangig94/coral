@@ -11,6 +11,27 @@ const context = { inputTokens: ['original', 'message'] };
 const workDir = fixtureCanonicalWorkDir('/recorded/workspace');
 const commandWorkDir = process.platform === 'win32' ? `'${workDir}'` : workDir;
 
+function captureOperatorArguments(command: string): string[] {
+  if (process.platform === 'win32') {
+    const script = [
+      "$ProgressPreference = 'SilentlyContinue'",
+      '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+      'function coral-cli { ConvertTo-Json -Compress -InputObject (@($PWD.Path) + $args) }',
+      command,
+    ].join('\n');
+    const output = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    return JSON.parse(output) as string[];
+  }
+  return execFileSync('bash', ['-c', `function coral-cli() { printf '%s\\0' "$PWD" "$@"; }\n${command}`])
+    .toString()
+    .split('\0')
+    .slice(0, -1);
+}
+
 afterEach(() => vi.unstubAllEnvs());
 
 it.each([
@@ -160,15 +181,13 @@ it.each([
 
 it.each([
   ['message with spaces', "agent's message", '$HOME `printf expanded` $(printf expanded)', 'a; echo expanded'],
+  ['C:\\작업 공간\\agent’s “notes”', 'a,b', '@name', 'tab\r\n$HOME `n'],
   ['first line\nsecond line\n', 'tabs\there', '\\literal\\', '"quoted"'],
 ])('shell-quotes caller tokens without expansion or loss: %j', (...inputTokens) => {
   const command = renderJobsOperatorCommand({ kind: 'send-job', jobId: 'job-1', inputTokens });
   expect(command.split('\n')).toHaveLength(1);
-  const args = execFileSync('bash', ['-c', `function coral-cli() { printf '%s\\0' "$@"; }\n${command}`])
-    .toString()
-    .split('\0')
-    .slice(0, -1);
-  expect(args).toEqual(['jobs', 'send', 'job-1', '-i', ...inputTokens]);
+  const args = captureOperatorArguments(command);
+  expect(args).toEqual([process.cwd(), 'jobs', 'send', 'job-1', '-i', ...inputTokens]);
 });
 
 it('lists all projects from the current directory before rerunning from the job work directory', () => {
@@ -539,10 +558,7 @@ it('quotes the recorded provider work directory without changing how caller-rela
     workDir: recordedWorkDir,
     inputTokens,
   });
-  const values = execFileSync('bash', ['-c', `function coral-cli() { printf '%s\\0' "$PWD" "$@"; }\n${command}`])
-    .toString()
-    .split('\0')
-    .slice(0, -1);
+  const values = captureOperatorArguments(command);
   expect(values).toEqual([
     process.cwd(),
     'codex',

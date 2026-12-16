@@ -51,6 +51,12 @@ Windows PowerShell에서 Node.js 26으로 일반·개발·릴리스 빌드, 테�
 
 실제 Windows 프로세스 관리, 로컬 IPC와 저장소 복구는 별도 과제다. 테스트에서 사용하는 소켓 경로가 검증을 통과해도 Windows에서 실제로 해당 주소로 연결할 수 있다는 의미는 아니다.
 
+### 3단계 후속 작업 — PowerShell에서 작업 안내 명령 재실행
+
+[작업 안내 명령](../../src/cli/format/jobs.ts)은 Windows에서 PowerShell 문법으로 경로와 입력을 인용한다. [셸 테스트](../../tests/unit/cli/format/jobs-send.test.ts)는 Windows에서는 Windows PowerShell, Linux와 macOS에서는 Bash로 출력된 명령을 해석하고 `coral-cli` 역할을 하는 함수가 받은 인자와 현재 디렉터리를 비교한다. 공백·한글·작은따옴표·곡선 따옴표·줄바꿈·변수 및 명령 치환 문자가 포함된 입력을 확인한다. 실제 실행 파일과 npm 래퍼의 인자 전달은 별도로 검증해야 한다.
+
+Windows CI 대상은 로컬에서 8개 파일 143건이 통과했다. 전체 기본 테스트는 4,883건 중 4,210건 통과, 654건 실패, 19건 건너뜀으로 종료했다. 처리되지 않은 오류는 7건이다. 2단계에서 통과했던 테스트가 새로 실패한 사례는 없다.
+
 ## 변경 전 재현 결과 (285b8b96)
 
 원본 작업 트리와 사용자 상태를 보호하기 위해 임시 복제본을 사용했다. CLI 실험은 USERPROFILE, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR을 임시 경로로 분리했다.
