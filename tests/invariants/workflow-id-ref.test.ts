@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { testConversationFacet } from '#tests/helpers/session.js';
 
 import { currentCoralStoreFormat } from '#src/store-format.js';
@@ -63,7 +65,7 @@ function makeProviderLaunch(overrides: Partial<Omit<ProviderJobLaunch, 'jobId'>>
     execution: 1,
     provider: 'codex',
     providerAction: 'exec',
-    projectRoot: `/workspace/${overrides.jobId}`,
+    projectRoot: resolve(`/workspace/${overrides.jobId}`),
     backendNamespace: 'test-ns',
     bundleHash: 'bundle-hash',
     jobKind: 'provider',
@@ -71,7 +73,7 @@ function makeProviderLaunch(overrides: Partial<Omit<ProviderJobLaunch, 'jobId'>>
     enqueueSequence: 1,
     request: {
       prompt: 'p',
-      cwd: `/workspace/${overrides.jobId}`,
+      cwd: resolve(`/workspace/${overrides.jobId}`),
       bypassPermissions: false,
       coralEnv: {},
     },
@@ -86,7 +88,7 @@ function makeWorkflowLaunch(jobId: string): JobLaunch {
     owner: { kind: 'workflow', id: jobId },
     execution: 1,
     provider: null,
-    projectRoot: `/workspace/${jobId}`,
+    projectRoot: resolve(`/workspace/${jobId}`),
     backendNamespace: 'test-ns',
     bundleHash: 'bundle-hash',
     jobKind: 'workflow',
@@ -94,7 +96,7 @@ function makeWorkflowLaunch(jobId: string): JobLaunch {
     enqueueSequence: 1,
     request: {
       prompt: 'p',
-      cwd: `/workspace/${jobId}`,
+      cwd: resolve(`/workspace/${jobId}`),
       bypassPermissions: false,
       coralEnv: {},
     },
@@ -145,13 +147,13 @@ describe('refs.workflowId producer invariant', () => {
         ...jobConversationInputs(
           'session-91000000-0000-4000-8000-000000000002',
           '91000000-0000-4000-8000-000000000002',
-          '/workspace/91000000-0000-4000-8000-000000000002',
+          resolve('/workspace/91000000-0000-4000-8000-000000000002'),
           '91000000-0000-4000-8000-000000000001',
         ),
         ...jobConversationInputs(
           'session-91000000-0000-4000-8000-000000000003',
           '91000000-0000-4000-8000-000000000003',
-          '/workspace/91000000-0000-4000-8000-000000000003',
+          resolve('/workspace/91000000-0000-4000-8000-000000000003'),
         ),
       ],
       {
@@ -238,7 +240,11 @@ describe('refs.workflowId producer invariant', () => {
     });
     commitInputs(
       db,
-      jobConversationInputs('session-wrong-owner', '91000000-0000-4000-8000-000000000005', '/workspace/wrong-owner'),
+      jobConversationInputs(
+        'session-wrong-owner',
+        '91000000-0000-4000-8000-000000000005',
+        resolve('/workspace/wrong-owner'),
+      ),
       {
         now: () => new Date('2026-04-29T00:00:00.000Z'),
         reducers,

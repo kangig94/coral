@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { RecoveryService } from '#src/coordinator/services/recovery/service.js';
 import { ConversationManager } from '#src/jobs/conversation/shell.js';
 import { executionHarness, openedJob, requestedExecution, EXECUTION_JOB_ID } from '#tests/helpers/job-executions.js';
@@ -13,6 +15,8 @@ import { SimulationRuntime } from '#tools/simulation/runtime.js';
 import { openTestStoreDb } from '#tests/helpers/store-db.js';
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
 
+const PROJECT_ROOT = resolve('/project');
+
 const JOB_ID = '00000000-0000-4000-8000-000000000001';
 const PID = 4_242;
 
@@ -22,13 +26,13 @@ function launchRecord(): ProviderJobLaunch {
     owner: { kind: 'provider-session', id: 'session-1' },
     execution: 1,
     provider: 'codex',
-    projectRoot: '/project',
+    projectRoot: PROJECT_ROOT,
     backendNamespace: 'namespace',
     jobKind: 'provider',
     pool: 'default',
     enqueueSequence: 1,
     providerAction: 'exec',
-    request: { prompt: 'recover', cwd: '/project', bypassPermissions: false, coralEnv: {} },
+    request: { prompt: 'recover', cwd: PROJECT_ROOT, bypassPermissions: false, coralEnv: {} },
     createdAt: '2026-09-04T00:00:00.000Z',
   };
 }
@@ -306,7 +310,7 @@ it.each(['populated', 'unknown'] as const)(
           owner: launch.owner,
           sessionId: null,
           provider: 'codex',
-          projectRoot: '/project',
+          projectRoot: PROJECT_ROOT,
           workDir: null,
           backendNamespace: 'namespace',
           jobKind: 'provider',
@@ -336,11 +340,11 @@ it('keeps missing owner conversation evidence distinct without settling queued r
   const queuedRecoverable: Parameters<typeof applyRecoveryAction>[1]['queuedRecoverable'] = [];
   const launch = { ...launchRecord(), jobId: EXECUTION_JOB_ID };
   const service = new RecoveryService({
-    conversationManager: new ConversationManager('/project', runtime, h.commit, h.db).forExecutionOwner(),
+    conversationManager: new ConversationManager(PROJECT_ROOT, runtime, h.commit, h.db).forExecutionOwner(),
     providerRegistry: { rehydrateBinding },
   } as never);
   try {
-    h.append(openedJob({ projectRoot: '/project' }), requestedExecution());
+    h.append(openedJob({ projectRoot: PROJECT_ROOT }), requestedExecution());
     const history = h.events();
     h.db.prepare('DELETE FROM projection_jobs WHERE job_id = ?').run(EXECUTION_JOB_ID);
     await expect(

@@ -7,6 +7,7 @@ import { readProjectionJobConversation } from '#src/jobs/conversation/read-queri
 import {
   EXECUTION_JOB_ID as jobId,
   executionHarness,
+  EXECUTION_PROJECT_ROOT as projectRoot,
   openedJob,
   requestedExecution,
 } from '#tests/helpers/job-executions.js';
@@ -17,19 +18,17 @@ afterEach(() => vi.restoreAllMocks());
 describe('job conversation continuity', () => {
   it.each(['/workspace', '/workspace/child', '/sibling', '/tmp/work'])(
     'reads and checkpoints owned work at %s without broadening caller visibility',
-    async (cwd) => {
+    async (path) => {
+      const cwd = fixtureCanonicalWorkDir(path);
       const h = executionHarness();
-      const manager = new ConversationManager('/workspace', new SimulationRuntime(), h.commit, h.db);
+      const manager = new ConversationManager(projectRoot, new SimulationRuntime(), h.commit, h.db);
       const owner = manager.forExecutionOwner();
       const opened = openedJob();
       if (opened.body.jobKind !== 'provider') throw new Error('Expected provider fixture');
       try {
-        h.append(
-          openedJob({ conversation: { ...opened.body.conversation, cwd: fixtureCanonicalWorkDir(cwd) } }),
-          requestedExecution(),
-        );
-        expect(owner.get('codex', jobId)).toMatchObject({ projectRoot: '/workspace', cwd });
-        expect(manager.get('codex', jobId) !== null).toBe(cwd.startsWith('/workspace'));
+        h.append(openedJob({ conversation: { ...opened.body.conversation, cwd } }), requestedExecution());
+        expect(owner.get('codex', jobId)).toMatchObject({ projectRoot: projectRoot, cwd });
+        expect(manager.get('codex', jobId) !== null).toBe(path.startsWith('/workspace'));
         expect(
           await owner.checkpointJobContinuityAtomic(jobId, {
             execution: 1,
@@ -55,13 +54,15 @@ describe('job conversation continuity', () => {
 
   it('distinguishes absent, wrong owner, wrong provider, malformed and unreadable evidence', () => {
     const h = executionHarness();
-    const manager = new ConversationManager('/workspace', new SimulationRuntime(), h.commit, h.db);
+    const manager = new ConversationManager(projectRoot, new SimulationRuntime(), h.commit, h.db);
     const owner = manager.forExecutionOwner();
     try {
       expect(owner.readById(jobId)).toBeNull();
       h.append(openedJob(), requestedExecution());
       expect(() =>
-        new ConversationManager('/other', new SimulationRuntime(), h.commit, h.db).forExecutionOwner().readById(jobId),
+        new ConversationManager(fixtureCanonicalWorkDir('/other'), new SimulationRuntime(), h.commit, h.db)
+          .forExecutionOwner()
+          .readById(jobId),
       ).toThrowError(expect.objectContaining({ reason: 'owner_mismatch' }));
       expect(() => owner.get('claude', jobId)).toThrowError(expect.objectContaining({ reason: 'provider_mismatch' }));
       h.db.prepare('UPDATE projection_jobs SET facet = ? WHERE job_id = ?').run('{', jobId);
@@ -77,7 +78,7 @@ describe('job conversation continuity', () => {
 
   it.each(['{', '{}'])('does not classify corrupt diagnostics %s as malformed conversation evidence', (diagnostics) => {
     const h = executionHarness();
-    const owner = new ConversationManager('/workspace', new SimulationRuntime(), h.commit, h.db).forExecutionOwner();
+    const owner = new ConversationManager(projectRoot, new SimulationRuntime(), h.commit, h.db).forExecutionOwner();
     try {
       h.append(openedJob(), requestedExecution());
       const before = h.db.prepare('SELECT facet FROM projection_jobs WHERE job_id = ?').get(jobId);
@@ -104,7 +105,7 @@ describe('job conversation continuity', () => {
 
   it('preserves a transient database read failure independently of projection decoding', () => {
     const h = executionHarness();
-    const owner = new ConversationManager('/workspace', new SimulationRuntime(), h.commit, h.db).forExecutionOwner();
+    const owner = new ConversationManager(projectRoot, new SimulationRuntime(), h.commit, h.db).forExecutionOwner();
     try {
       h.append(openedJob(), requestedExecution());
       const failure = Object.assign(new Error('database is busy'), { code: 'SQLITE_BUSY' });
@@ -126,7 +127,7 @@ describe('job conversation continuity', () => {
     ['job.retention.discard.requested', '{}', 'unreadable'],
   ] as const)('classifies corrupt %s evidence %s at its own decode boundary', async (type, body, reason) => {
     const h = executionHarness();
-    const owner = new ConversationManager('/workspace', new SimulationRuntime(), h.commit, h.db).forExecutionOwner();
+    const owner = new ConversationManager(projectRoot, new SimulationRuntime(), h.commit, h.db).forExecutionOwner();
     try {
       h.append(openedJob(), requestedExecution());
       expect(
@@ -148,7 +149,7 @@ describe('job conversation continuity', () => {
 
   it('keeps continuity and artifact handles on the job and refuses stale execution writes', async () => {
     const h = executionHarness();
-    const manager = new ConversationManager('/workspace', new SimulationRuntime(), h.commit, h.db);
+    const manager = new ConversationManager(projectRoot, new SimulationRuntime(), h.commit, h.db);
     try {
       h.append(openedJob(), requestedExecution());
       expect(

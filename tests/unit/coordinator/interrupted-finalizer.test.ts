@@ -48,25 +48,27 @@ import { SimulationRuntime } from '#tools/simulation/runtime.js';
 import type { FailureDomainObservation } from '#src/infra/failure-domain.js';
 import { ProcessContainmentError, createFailureDomainAbsenceObserver } from '#src/infra/process-containment.js';
 
+const PROJECT_ROOT = fixtureCanonicalWorkDir('/project');
+
 const launchRecord: ProviderRecoveryLaunch = {
   jobId: '0589caa7-f637-5cc3-834e-aa56ebcb2ac5',
   execution: 1,
   owner: { kind: 'provider-session', id: '0589caa7-f637-5cc3-834e-aa56ebcb2ac5' },
   provider: 'fixture',
   jobKind: 'provider',
-  projectRoot: '/project',
+  projectRoot: PROJECT_ROOT,
   backendNamespace: 'namespace',
   pool: 'default',
   enqueueSequence: 1,
   providerAction: 'exec',
-  request: { prompt: 'recover', cwd: '/project', bypassPermissions: false, coralEnv: {} },
+  request: { prompt: 'recover', cwd: PROJECT_ROOT, bypassPermissions: false, coralEnv: {} },
   createdAt: '2026-07-22T00:00:00.000Z',
 };
 const recoveredSession = testJobConversation(launchRecord.jobId, {
   execution: 1,
   open: true,
-  projectRoot: '/project',
-  cwd: fixtureCanonicalWorkDir('/project'),
+  projectRoot: PROJECT_ROOT,
+  cwd: PROJECT_ROOT,
   provider: 'fixture',
   binding: { ...TEST_CODEX_BINDING, provider: 'fixture' },
   conversationRef: 'thread-recovered',
@@ -101,7 +103,7 @@ const status: JobStatus = {
   provider: 'fixture',
   sessionId: null,
   backendNamespace: 'namespace',
-  projectRoot: '/project',
+  projectRoot: PROJECT_ROOT,
   workDir: recoveredSession.cwd,
   jobKind: 'provider',
   phase: 'running',
@@ -179,7 +181,7 @@ function createHarness(
     {
       ...openedJob({
         owner: launchRecord.owner,
-        projectRoot: '/project',
+        projectRoot: PROJECT_ROOT,
         conversation: {
           provider: recoveredSession.provider,
           binding: recoveredSession.binding,
@@ -212,7 +214,12 @@ function createHarness(
       }
     },
   });
-  const conversationManager = new ConversationManager('/project', runtime, (write) => store.commit(write), journal.db);
+  const conversationManager = new ConversationManager(
+    PROJECT_ROOT,
+    runtime,
+    (write) => store.commit(write),
+    journal.db,
+  );
   const readExact = conversationManager.readById.bind(conversationManager);
   const readById = vi.spyOn(conversationManager, 'readById').mockImplementation((jobId) => {
     if (blocked) {
@@ -301,7 +308,7 @@ function createRecoveryProvider() {
 describe('interrupted app-server recovery performer', () => {
   it('preserves Claude conversation and bootstrap continuity while clearing broker turn continuity', async () => {
     const bootstrapSignature = {
-      cwd: '/project',
+      cwd: PROJECT_ROOT,
       systemPromptHash: 'system-hash',
       permissionMode: 'default',
       bootstrapConfigHash: 'config-hash',
@@ -363,7 +370,7 @@ describe('interrupted app-server recovery performer', () => {
     { conversationRef: 'thread-recovered', continuity: undefined, mutationKind: 'set_resumable' },
     {
       conversationRef: undefined,
-      continuity: validatedTestContinuityBlob({ cwd: '/project' }),
+      continuity: validatedTestContinuityBlob({ cwd: PROJECT_ROOT }),
       mutationKind: 'preserve',
     },
     { conversationRef: undefined, continuity: undefined, mutationKind: 'clear_non_resumable' },

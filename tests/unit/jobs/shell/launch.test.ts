@@ -37,6 +37,8 @@ import { newRawDatabase } from '#tests/helpers/test-db.js';
 import { createDeferred } from '#tools/testing/deferred.js';
 import { SimulationRuntime } from '#tools/simulation/runtime.js';
 
+const PROJECT_ROOT = fixtureCanonicalWorkDir('/project');
+
 const JOB_ID = '00000000-0000-4000-8000-000000000001';
 const databases: Array<ReturnType<typeof newRawDatabase>> = [];
 afterEach(() => {
@@ -54,13 +56,13 @@ function fixture(options: { route?: AppServerProxyRoute; durableSpawner?: Provid
     providers: permissiveProviderLookupPort,
     reducers: composeReducers(jobsRegistry),
   });
-  const sessions = new ConversationManager('/project', runtime, (cb) => store.commit(cb), db);
+  const sessions = new ConversationManager(PROJECT_ROOT, runtime, (cb) => store.commit(cb), db);
   const session = sessions.prepare({
     jobId: JOB_ID,
     binding: TEST_CODEX_BINDING,
     name: 'test',
-    cwd: fixtureCanonicalWorkDir('/project'),
-    projectRoot: '/project',
+    cwd: PROJECT_ROOT,
+    projectRoot: PROJECT_ROOT,
     backendNamespace: 'test',
   });
   const admission = new LaunchCoordinator({ runtime });
@@ -133,7 +135,7 @@ function fixture(options: { route?: AppServerProxyRoute; durableSpawner?: Provid
           action: 'exec',
           jobId: session.jobId,
           prompt: 'run',
-          cwd: fixtureCanonicalWorkDir('/project'),
+          cwd: PROJECT_ROOT,
           coralEnv,
           bypassPermissions: false,
         },
@@ -292,11 +294,11 @@ describe('LaunchOrchestrator', () => {
         provider: 'codex',
         binding: TEST_CODEX_BINDING,
         name: 'test',
-        cwd: fixtureCanonicalWorkDir('/project'),
+        cwd: PROJECT_ROOT,
         bypassPermissions: false,
         retention: 'retain',
       },
-      projectRoot: '/project',
+      projectRoot: PROJECT_ROOT,
       backendNamespace: 'test',
     });
     const address = { jobId: JOB_ID, execution: 1 };
@@ -411,11 +413,11 @@ describe('LaunchOrchestrator', () => {
         provider: 'codex',
         binding: TEST_CODEX_BINDING,
         name: 'test',
-        cwd: fixtureCanonicalWorkDir('/project'),
+        cwd: PROJECT_ROOT,
         bypassPermissions: false,
         retention: 'retain',
       },
-      projectRoot: '/project',
+      projectRoot: PROJECT_ROOT,
       backendNamespace: 'test',
     });
     commitJobTerminal(f.store, JOB_ID, 1, {
@@ -459,11 +461,11 @@ describe('LaunchOrchestrator', () => {
         provider: 'codex',
         binding: TEST_CODEX_BINDING,
         name: 'test',
-        cwd: fixtureCanonicalWorkDir('/project'),
+        cwd: PROJECT_ROOT,
         bypassPermissions: false,
         retention: 'retain',
       },
-      projectRoot: '/project',
+      projectRoot: PROJECT_ROOT,
       backendNamespace: 'test',
     });
     const current = f.sessions.readById(JOB_ID)!;
@@ -474,7 +476,7 @@ describe('LaunchOrchestrator', () => {
         action: 'resume',
         jobId: JOB_ID,
         prompt: 'continue',
-        cwd: fixtureCanonicalWorkDir('/project'),
+        cwd: PROJECT_ROOT,
         coralEnv: {},
         bypassPermissions: false,
       },
@@ -496,11 +498,11 @@ describe('LaunchOrchestrator', () => {
         provider: 'codex',
         binding: TEST_CODEX_BINDING,
         name: 'test',
-        cwd: fixtureCanonicalWorkDir('/project'),
+        cwd: PROJECT_ROOT,
         bypassPermissions: false,
         retention: 'retain',
       },
-      projectRoot: '/project',
+      projectRoot: PROJECT_ROOT,
       backendNamespace: 'test',
     });
     await f.executionFinisher.accept({ jobId: JOB_ID, execution: 1 }, (c) => {
@@ -526,7 +528,7 @@ describe('LaunchOrchestrator', () => {
         action: 'resume',
         jobId: JOB_ID,
         prompt: 'continue',
-        cwd: fixtureCanonicalWorkDir('/project'),
+        cwd: PROJECT_ROOT,
         coralEnv: {},
         bypassPermissions: false,
       },

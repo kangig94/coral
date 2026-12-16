@@ -9,6 +9,7 @@ import { CLI_HANDOFF_GUARD_ENV } from '#src/coordinator/handoff-routing/wait-inv
 
 const context = { inputTokens: ['original', 'message'] };
 const workDir = fixtureCanonicalWorkDir('/recorded/workspace');
+const commandWorkDir = process.platform === 'win32' ? `'${workDir}'` : workDir;
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -152,8 +153,8 @@ it.each([
     { inputTokens: ['message with spaces'] },
   );
   expect(output.text.split('\n').filter((line) => /^command=coral-cli (codex|claude) /u.test(line))).toEqual([
-    "command=coral-cli codex --work-dir /recorded/workspace -i 'message with spaces'",
-    "command=coral-cli claude --work-dir /recorded/workspace -i 'message with spaces'",
+    `command=coral-cli codex --work-dir ${commandWorkDir} -i 'message with spaces'`,
+    `command=coral-cli claude --work-dir ${commandWorkDir} -i 'message with spaces'`,
   ]);
 });
 
@@ -230,7 +231,7 @@ it.each([
     );
     expect(output.exitCode).toBe(1);
     expect(output.text).toContain('This attempt was not admitted and delivered no input.');
-    expect(output.text).toContain(workDir);
+    expect(output.text).toContain(JSON.stringify(workDir));
     expect(output.text).toContain('failure belongs to the owning workflow operation workflow-1');
     expect(output.text.includes('An earlier invocation may have delivered')).toBe(priorDeliveryUncertain === true);
     expect(output.text).not.toMatch(/command=|coral-cli|start a new|retry|resend|choose|verify|pipe|resupply/iu);
@@ -319,8 +320,8 @@ it('offers fresh provider launches for pre-generation jobs without a wait', () =
   expect(output.text).toContain('not continuable');
   expect(output.text).not.toContain('jobs wait');
   expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
-    'command=coral-cli codex --work-dir /recorded/workspace -i original message',
-    'command=coral-cli claude --work-dir /recorded/workspace -i original message',
+    `command=coral-cli codex --work-dir ${commandWorkDir} -i original message`,
+    `command=coral-cli claude --work-dir ${commandWorkDir} -i original message`,
   ]);
 });
 
@@ -393,8 +394,8 @@ it('explains profile selection without promising an unavailable detail binding',
   expect(output.text).not.toContain('job detail');
   expect(output.text).toContain('This does not continue this conversation');
   expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
-    'command=coral-cli codex --work-dir /recorded/workspace -i original message',
-    'command=coral-cli claude --work-dir /recorded/workspace -i original message',
+    `command=coral-cli codex --work-dir ${commandWorkDir} -i original message`,
+    `command=coral-cli claude --work-dir ${commandWorkDir} -i original message`,
   ]);
 });
 
@@ -410,8 +411,8 @@ it.each(['profile_mismatch', 'pre_generation_job'] as const)(
       'Coral does not retain stdin content. Pipe the same original input into the command you run.',
     );
     expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
-      'command=coral-cli codex --work-dir /recorded/workspace -i -',
-      'command=coral-cli claude --work-dir /recorded/workspace -i -',
+      `command=coral-cli codex --work-dir ${commandWorkDir} -i -`,
+      `command=coral-cli claude --work-dir ${commandWorkDir} -i -`,
     ]);
   },
 );
@@ -476,8 +477,8 @@ it.each([
     expect(output.text).toContain('Read the execution result.');
     expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
       'command=coral-cli jobs wait job-1',
-      `command=coral-cli codex --work-dir /recorded/workspace -i ${inputTokens.join(' ')}`,
-      `command=coral-cli claude --work-dir /recorded/workspace -i ${inputTokens.join(' ')}`,
+      `command=coral-cli codex --work-dir ${commandWorkDir} -i ${inputTokens.join(' ')}`,
+      `command=coral-cli claude --work-dir ${commandWorkDir} -i ${inputTokens.join(' ')}`,
     ]);
     expect(
       output.text.includes(

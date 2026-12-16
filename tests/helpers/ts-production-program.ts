@@ -1,10 +1,10 @@
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const SRC_ROOT = `${resolve(REPO_ROOT, 'src')}/`;
+const SRC_ROOT = resolve(REPO_ROOT, 'src') + sep;
 
 /**
  * Paths — repo-relative or absolute — mapped to source text that shadows whatever is on disk. An
@@ -57,7 +57,7 @@ function productionCompilerOptions(): ts.CompilerOptions {
 }
 
 function productionRootFiles(): readonly string[] {
-  return parseProductionConfig().fileNames.filter((fileName) => fileName.startsWith(SRC_ROOT));
+  return parseProductionConfig().fileNames.filter((fileName) => resolve(fileName).startsWith(SRC_ROOT));
 }
 
 function overlayDirectories(overlayPaths: Iterable<string>): ReadonlySet<string> {
@@ -90,12 +90,12 @@ function buildProgram(rootNames: readonly string[], requestedOverlays: Overlays)
   const fileExists = host.fileExists.bind(host);
   const getSourceFile = host.getSourceFile.bind(host);
   const directoryExists = host.directoryExists?.bind(host);
-  host.readFile = (fileName) => overlays.get(fileName) ?? readFile(fileName);
-  host.fileExists = (fileName) => overlays.has(fileName) || fileExists(fileName);
+  host.readFile = (fileName) => overlays.get(resolve(fileName)) ?? readFile(fileName);
+  host.fileExists = (fileName) => overlays.has(resolve(fileName)) || fileExists(fileName);
   host.directoryExists = (directoryName) =>
-    directories.has(directoryName) || (directoryExists?.(directoryName) ?? false);
+    directories.has(resolve(directoryName)) || (directoryExists?.(directoryName) ?? false);
   host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
-    const overlay = overlays.get(fileName);
+    const overlay = overlays.get(resolve(fileName));
     if (overlay !== undefined) {
       return ts.createSourceFile(fileName, overlay, languageVersion, true, ts.ScriptKind.TS);
     }

@@ -672,8 +672,8 @@ async function launchDurableProcess(
   const provisionalRuntimeRecord: DurableCliRuntimeRecord = {
     transport: 'durable-cli',
     pid: wrapper.pid,
-    stdoutPath: `${options.jobDir}/stdout`,
-    stderrPath: `${options.jobDir}/stderr`,
+    stdoutPath: join(options.jobDir, 'stdout'),
+    stderrPath: join(options.jobDir, 'stderr'),
     startTime,
   };
   const readiness = waitForDurableRuntime({
@@ -888,8 +888,8 @@ function spawnDurableWrapper(
       'Durable CLI launch is unsupported on Windows because Coral cannot observe or terminate a POSIX process group there.',
     );
   }
-  const envPath = `${options.jobDir}/${ENV_RECORD_FILE}`;
-  const launchPayloadPath = `${options.jobDir}/${LAUNCH_PAYLOAD_FILE}`;
+  const envPath = join(options.jobDir, ENV_RECORD_FILE);
+  const launchPayloadPath = join(options.jobDir, LAUNCH_PAYLOAD_FILE);
   const startTime = new Date(time.now()).toISOString();
   storage.writeAtomicSync(envPath, JSON.stringify(options.env ?? buildSpawnEnv(options.envAdditions)), {
     mode: 0o600,

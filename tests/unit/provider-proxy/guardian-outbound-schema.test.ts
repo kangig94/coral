@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type * as MockedNodeNetModule from 'node:net';
 import { strictControlExchangeResult } from '#tests/support/control-exchange.js';
 import { connectControlClient } from '#src/provider-proxy/control-client.js';
@@ -175,7 +176,7 @@ async function createGuardianHarness(
     flavor: shared.flavor,
     buildSetId: shared.buildSetId,
     hostFingerprint: FINGERPRINT,
-    canonicalEndpoint: '/proxy.sock',
+    canonicalEndpoint: resolve('/proxy.sock'),
   };
   const reaperIdentity = {
     reaperInstanceId: shared.reaperInstanceId,
@@ -186,7 +187,7 @@ async function createGuardianHarness(
     flavor: shared.flavor,
     buildSetId: shared.buildSetId,
     hostFingerprint: FINGERPRINT,
-    canonicalControlEndpoint: '/reaper.sock',
+    canonicalControlEndpoint: resolve('/reaper.sock'),
     containmentKind: CONTAINMENT.containmentKind,
   };
   const reaperExchange = vi.fn(async (method: string): Promise<ControlExchange> => {
@@ -221,9 +222,9 @@ async function createGuardianHarness(
     capsule: {
       role: 'guardian',
       ...shared,
-      canonicalControlEndpoint: '/guardian.sock',
-      reaperControlEndpoint: '/reaper.sock',
-      proxyEndpoint: '/proxy.sock',
+      canonicalControlEndpoint: resolve('/guardian.sock'),
+      reaperControlEndpoint: resolve('/reaper.sock'),
+      proxyEndpoint: resolve('/proxy.sock'),
       guardianReaperAuthSecret: PAIR_SECRET,
       proxyGuardianAuthSecret: PAIR_SECRET,
     },
@@ -268,8 +269,8 @@ async function createGuardianHarness(
   await guardian.listen();
   await guardian.recordContainment(CONTAINMENT);
   const timer = { setTimeout: () => ({}), clearTimeout: () => {} };
-  const control = await connectControlClient('/guardian.sock', timer, 1000);
-  const pairing = await connectControlClient('/guardian.sock', timer, 1000);
+  const control = await connectControlClient(resolve('/guardian.sock'), timer, 1000);
+  const pairing = await connectControlClient(resolve('/guardian.sock'), timer, 1000);
   cleanups.push(async () => {
     control.close();
     pairing.close();
@@ -309,7 +310,7 @@ async function createGuardianHarness(
     flavor: shared.flavor,
     buildSetId: shared.buildSetId,
     hostFingerprint: FINGERPRINT,
-    canonicalControlEndpoint: '/guardian.sock',
+    canonicalControlEndpoint: resolve('/guardian.sock'),
   };
 
   return {

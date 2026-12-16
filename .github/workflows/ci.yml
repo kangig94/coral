@@ -38,8 +38,16 @@ jobs:
       - run: npm run typecheck:tests
       - run: npm run build
       - run: npm run verify:store-reset-build
-      - name: Check test runner and simulated storage on Windows
-        run: npm exec -- vitest run --config vitest/default.ts tests/unit/vitest/test-runner.test.ts tests/unit/support/memory-storage.test.ts
+      - name: Check test runner, native paths and simulated jobs on Windows
+        run: >-
+          npm exec -- vitest run --config vitest/default.ts
+          tests/unit/vitest/test-runner.test.ts
+          tests/unit/support/memory-storage.test.ts
+          tests/unit/transport/canonical-work-dir.test.ts
+          tests/unit/coordinator/live/durable-transport.test.ts
+          tests/unit/jobs/shell/launch-quiesce.test.ts
+          tests/unit/provider-proxy/guardian-outbound-schema.test.ts
+          tests/invariants/no-carrier-observation-in-action-paths.test.ts
 
   build-and-test:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false

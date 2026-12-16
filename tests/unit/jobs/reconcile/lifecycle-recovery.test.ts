@@ -25,6 +25,8 @@ import { newRawDatabase } from '#tests/helpers/test-db.js';
 import { createDeferred } from '#tools/testing/deferred.js';
 import { SimulationRuntime } from '#tools/simulation/runtime.js';
 
+const PROJECT_ROOT = fixtureCanonicalWorkDir('/project');
+
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -41,25 +43,25 @@ function fixture(transport: 'app-server' | 'durable-cli' = 'app-server') {
     providers: permissiveProviderLookupPort,
     reducers: composeReducers(jobsRegistry),
   });
-  const sessions = new ConversationManager('/project', runtime, (cb) => store.commit(cb), db);
+  const sessions = new ConversationManager(PROJECT_ROOT, runtime, (cb) => store.commit(cb), db);
   const launch: JobLaunch = {
     jobId: '00000000-0000-4000-8000-000000000001',
     owner: { kind: 'provider-session', id: '00000000-0000-4000-8000-000000000001' },
     execution: 1,
     provider: 'codex',
-    projectRoot: '/project',
+    projectRoot: PROJECT_ROOT,
     backendNamespace: 'test',
     jobKind: 'provider',
     providerAction: 'exec',
     pool: 'default',
     enqueueSequence: 1,
-    request: { prompt: 'run', cwd: '/project', bypassPermissions: false, coralEnv: {} },
+    request: { prompt: 'run', cwd: PROJECT_ROOT, bypassPermissions: false, coralEnv: {} },
     createdAt: new Date(runtime.time.now()).toISOString(),
   };
   seedTestSessionProjection(db, {
     jobId: '00000000-0000-4000-8000-000000000001',
     provider: 'codex',
-    projectRoot: '/project',
+    projectRoot: PROJECT_ROOT,
     backendNamespace: 'test',
   });
   store.appendLaunchRequested('00000000-0000-4000-8000-000000000001', launch);
@@ -135,8 +137,7 @@ function fixture(transport: 'app-server' | 'durable-cli' = 'app-server') {
     ),
   } satisfies RecoveryCapableService;
   const getRecoveryService = () => service;
-  const createInvocationContext = () =>
-    ({ projectRoot: fixtureCanonicalWorkDir('/project'), pluginRoot: '/plugin', coralEnv: {} }) as never;
+  const createInvocationContext = () => ({ projectRoot: PROJECT_ROOT, pluginRoot: '/plugin', coralEnv: {} }) as never;
   const log = vi.fn();
   const admission = new LaunchCoordinator({ runtime });
   const recovery = createRecoveryCoordinator(

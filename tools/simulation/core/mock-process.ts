@@ -1,6 +1,6 @@
 import type { ProcessIncarnation, ProcessLiveness } from '../../../src/infra/node-process.js';
 import { EventEmitter } from 'node:events';
-import { join, normalize } from 'node:path';
+import { join, normalize, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { DurableCliRuntimeRecord, DurableProcessExit } from '../../../src/runtime/durable-runtime.js';
 import { attachSpawnRecordingMetadata } from '../../../src/infra/spawn-recording.js';
@@ -400,7 +400,7 @@ export class MockProcessSpawner {
     // InMemoryStorage is entirely in-memory so this is a correctness concern,
     // not a security concern — a malicious scenario YAML could still only
     // overwrite other in-memory artifacts.
-    const normalizedJobDir = normalize(options.jobDir) + '/';
+    const normalizedJobDir = join(options.jobDir, sep);
     if (!normalize(stdoutPath).startsWith(normalizedJobDir)) {
       throw new Error(`stdoutPath "${stdoutPath}" escapes job directory "${options.jobDir}"`);
     }

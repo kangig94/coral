@@ -18,6 +18,8 @@ import { attachContinuityCommit } from '#src/providers/internal/continuity-commi
 import { createDeferred } from '#tools/testing/deferred.js';
 import { SimulationRuntime } from '#tools/simulation/runtime.js';
 
+const PROJECT_ROOT = fixtureCanonicalWorkDir('/project');
+
 const jobId = '10000000-0000-4000-8000-000000000001';
 const journals: ReturnType<typeof executionHarness>[] = [];
 afterEach(() => {
@@ -75,11 +77,11 @@ function fixture(
   });
   initTestJob(store, {
     jobId: jobId,
-    conversation: testConversationFacet('codex', '/project'),
-    projectRoot: '/project',
+    conversation: testConversationFacet('codex', PROJECT_ROOT),
+    projectRoot: PROJECT_ROOT,
     backendNamespace: 'test',
   });
-  const sessions = new ConversationManager('/project', runtime, (cb) => store.commit(cb), h.db);
+  const sessions = new ConversationManager(PROJECT_ROOT, runtime, (cb) => store.commit(cb), h.db);
   const admission = new LaunchCoordinator({ runtime });
   const registry = new AbortRegistry();
   const stream = controlledStream();
@@ -190,7 +192,7 @@ function fixture(
       action: 'exec',
       jobId: jobId,
       prompt: 'run',
-      cwd: fixtureCanonicalWorkDir('/project'),
+      cwd: PROJECT_ROOT,
       coralEnv: {},
       bypassPermissions: false,
     },

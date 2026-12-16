@@ -2,7 +2,7 @@ import { currentCoralStoreFormat } from '#src/store-format.js';
 import { loadReleasedBuild } from '#tests/helpers/released-build.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { JobLocationIndex } from '#src/jobs/location-index.js';
@@ -29,7 +29,7 @@ function terminalDetail(jobId: string): JobDetailResponse {
       sessionId: 'session-1',
       provider: 'claude',
       projectRoot: '/workspace/project',
-      workDir: canonicalWorkDirWireSchema.parse('/workspace/project'),
+      workDir: canonicalWorkDirWireSchema.parse(resolve('/workspace/project')),
       backendNamespace: 'test',
       jobKind: 'provider',
       phase: 'completed',

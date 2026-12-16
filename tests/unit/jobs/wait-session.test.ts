@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import {
   observeWaitRead,
   progressVisitFromDetails,
@@ -161,7 +163,7 @@ it('delivers a retained terminal from a previous store epoch without its progres
     version: 'v1',
     jobId: 'h',
     epochKey: 'old',
-    subject: { projectRoot: '/tmp', workDir: '/tmp', jobKind: 'provider' },
+    subject: { projectRoot: resolve('/tmp'), workDir: resolve('/tmp'), jobKind: 'provider' },
     disposition: 'terminal',
     terminalSeq: 1000,
     detail: { kind: 'recorded', value: detail },
@@ -178,7 +180,7 @@ it('delivers a retained terminal from a previous store epoch without its progres
     () => ({ kind: 'unreadable', disposition: 'retired', retired: true }),
     () => ({ kind: 'retained-away', retentionDays: 14 }),
   );
-  const snapshot = reader.snapshot({ jobIds: ['h'], projectRoot: '/tmp' });
+  const snapshot = reader.snapshot({ jobIds: ['h'], projectRoot: resolve('/tmp') });
   expect(snapshot.jobs[0].progress).toEqual([]);
   expect(snapshot.notices).toContain('Progress from a previous store epoch is not shown for h.');
   expect(snapshot.jobs[0].terminal).toBeDefined();

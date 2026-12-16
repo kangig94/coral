@@ -3,7 +3,7 @@ import type { ProcessIncarnation } from '#src/infra/node-process.js';
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -28,7 +28,7 @@ const GUARDIAN_IDENTITY: GuardianIdentity = {
   flavor: 'prod',
   buildSetId: '44444444-4444-4444-8444-444444444444',
   hostFingerprint: 'a'.repeat(64),
-  canonicalControlEndpoint: '/tmp/guardian.sock',
+  canonicalControlEndpoint: resolve('/tmp/guardian.sock'),
 };
 
 const REAPER_IDENTITY: ReaperIdentity = {
@@ -40,7 +40,7 @@ const REAPER_IDENTITY: ReaperIdentity = {
   flavor: 'prod',
   buildSetId: '44444444-4444-4444-8444-444444444444',
   hostFingerprint: 'a'.repeat(64),
-  canonicalControlEndpoint: '/tmp/reaper.sock',
+  canonicalControlEndpoint: resolve('/tmp/reaper.sock'),
   containmentKind: 'detached-process-group',
 };
 
@@ -55,7 +55,7 @@ const PROXY_IDENTITY: ProxyIdentity = {
   flavor: 'prod',
   buildSetId: '44444444-4444-4444-8444-444444444444',
   hostFingerprint: 'a'.repeat(64),
-  canonicalEndpoint: '/tmp/proxy.sock',
+  canonicalEndpoint: resolve('/tmp/proxy.sock'),
 };
 
 const COORDINATOR_IDENTITY: CoordinatorIdentity = {
