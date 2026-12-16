@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 // @ts-expect-error — hook libraries are plain Node ESM with no type surface.
 import * as coralInvocation from '../../../clients/hooks/lib/coral-invocation.mjs';
 
-const { isCoralOnlyCommand, textInvokesCoralCli, textInvokesCoralWait } = coralInvocation;
+const { coralJobsCommands, isCoralOnlyCommand, textInvokesCoralCli, textInvokesCoralWait } = coralInvocation;
 
 describe('isCoralOnlyCommand', () => {
   it.each([
@@ -161,4 +161,33 @@ describe('Coral invocation detection', () => {
       expect(isCoralOnlyCommand(command)).toBe(false);
     },
   );
+});
+
+describe('coralJobsCommands', () => {
+  it.each([
+    ['coral-cli jobs wait a b --all', [{ action: 'wait', args: ['a', 'b', '--all'] }]],
+    ['cd "/x y" && coral-cli jobs wait "a" b 2>&1 | tail', [{ action: 'wait', args: ['a', 'b'] }]],
+    ['timeout --preserve-status 100 coral-cli jobs wait a', [{ action: 'wait', args: ['a'] }]],
+    [
+      'X=1 time coral-cli jobs abort a; (coral-cli jobs release b)',
+      [
+        { action: 'abort', args: ['a'] },
+        { action: 'release', args: ['b'] },
+      ],
+    ],
+    ['if coral-cli jobs wait a; then echo b; fi', [{ action: 'wait', args: ['a'] }]],
+  ])('reads the action and arguments of %s', (command, expected) => {
+    expect(coralJobsCommands(command)).toEqual(expected);
+  });
+
+  it.each([
+    'echo coral-cli jobs wait a',
+    'echo "x; coral-cli jobs wait a"',
+    'sleep 1 # coral-cli jobs wait a',
+    'cat <<EOF\ncoral-cli jobs wait a\nEOF',
+    'coral-cli jobs',
+    'coral-cli sessions jobs wait a',
+  ])('finds no jobs command in %s', (command) => {
+    expect(coralJobsCommands(command)).toEqual([]);
+  });
 });

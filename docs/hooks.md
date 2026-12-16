@@ -20,7 +20,7 @@ Hook registration is split per client, each `plugin.json` pointing at its own fi
 | `PostToolUse` (`Bash`)     | `kb-lookup-reminder.mjs`                                                                | KB reminder on silent-failure command output                                     |
 | `Stop`                     | `ralph-loop.mjs`, `kb-promote-gate.mjs`, `session-job-guard.mjs`                        | Looping, KB promotion, and waiting for session jobs                                 |
 
-All hook scripts are Node.js ESM files that read JSON from stdin, write JSON to stdout, and fail open.
+All hook scripts are Node.js ESM files that read JSON from stdin, write JSON to stdout, and fail open. `claude.json` also names one module under `modules`, which Claude Code loads into the session instead of running as a command: see [Job-wait mod](#job-wait-mod).
 
 ## Copilot CLI contract deltas
 
@@ -270,11 +270,75 @@ Rules:
 - fail open on any exception
 - avoid external runtime dependencies except documented hook-local fallbacks such as the read-only `better-sqlite3` corpus snapshot reader
 
+## Job-wait mod
+
+`clients/hooks/job-wait-mod.mjs` waits on Coral jobs launched from the main conversation as native Claude Code background tasks, so their end arrives as an ordinary task-notification. Only `claude.json` names it, so Codex and Copilot sessions are unaffected.
+
+The mod needs Claude Code 2.1.286 or later. `claude plugin validate clients` passes on 2.1.286, 2.1.325, and 2.1.345. On 2.1.285 it fails because `prompt.compose` is not an event there. How an older build treats the rest of `claude.json` has not been measured.
+
+Claude Code runs the module where there is no Node and no DOM. It can import plugin files that need neither, such as `lib/coral-invocation.mjs`, and reaches everything else through the engine interface `$`. `claude plugin validate clients` checks it. Claude Code skips a hook that throws and continues with the rest of the chain. Anything the hook did before it threw stays done, and the [session job guard](#session-job-guard) remains the fallback for a live job without a wait.
+
+### What the mod tracks
+
+The mod tracks each `(jobId, execution)` pair, because `jobs send` starts a new execution under the same job id. A launch counts only when the output carries the launch header (`Provider job …` or `Workflow …`) or the launch's own lead line directly above the wait command. The same wait command under a refusal or in `jobs detail` is not a launch. A launch line that is shown again for an execution already waited for or already collected starts nothing.
+
+A terminal block that names the execution settles it, but only if the model was shown the block or ran a wait for that job. A block that is only in the saved file of an output too long to show, or in the output file of a background command that was no wait for the job, does not settle it. Launches are read from the saved output as well.
+
+A successful `jobs release` or `jobs abort` in the main conversation removes the job from tracking. The command must stand in command position and print its success line for the job: `Job <id> released; it continues running.`, `Aborted jobs: <ids>`, or `Stop requested for jobs: <ids>`. If a running wait of the mod covers the job, the mod stops that wait, which sends no notification, and immediately starts another for its remaining jobs. If the wait ended before it could be stopped, its notification is dropped unless it reports something else. An aborted job that is still stopping has no wait any more, so the session job guard can ask for one if the turn ends first.
+
+### When a wait starts
+
+| Moment | What the mod does |
+| ------ | ----------------- |
+| A Bash result shows a launch | Records the execution and adds a short note to the result |
+| The model's next step ends (`turn.step`) | Leaves the jobs that step waits for, releases, or aborts itself. Starts one `coral-cli jobs wait <ids...> --all` per project root for the rest |
+| The turn ends first (`classic.Stop`) | Starts the waits that are still missing |
+| The turn ends without a Stop, in an API error or a refusal (`turn.complete`, every reason except `aborted`) | Starts the waits that are still missing |
+| The person interrupts the turn (`turn.complete` with `aborted`) | Keeps the jobs for the next turn, because Claude Code refuses background work until the person sends input (measured on 2.1.325 and 2.1.345; 2.1.286 does not refuse it) |
+| The conversation ends, including `/clear` (`session.end`) | Forgets every job |
+
+One `coral-cli jobs list --json` call, bounded to five seconds, supplies the project roots. A job it does not list joins the session directory's group, and a failed lookup puts all jobs in one group. Each wait names at most 128 jobs, the CLI batch limit.
+
+A job counts as covered while the model waits for it: in the foreground during that step, or in a background Bash or Monitor command until that task ends or the model stops it. A task stopped with `TaskStop` sends no notification, so the mod takes its jobs back as soon as the stop succeeds and waits for them from the next step. The wait must stand in command position; a quoted or commented one does not count. A bounded wait that returns without the result, such as `timeout --preserve-status 100 coral-cli jobs wait <id>`, does not settle the job, so the mod takes it over at the next step that does not wait for it.
+
+Launches by a subagent and calls by other plugins are ignored. The mod is inert under `CORAL_CHILD=1` and when `CORAL_FLAVOR` selects the other bundle, like the hook scripts.
+
+### When a wait ends
+
+Only a notification that reports an end counts. A notice about a command that is still running, such as one that appears to wait for input, is delivered and changes nothing.
+
+- **Results the model already collected.** The mod drops a wait's notification only when the wait's own output has a terminal block for each of its jobs and the model has already received every one of those blocks. An unreadable output, a missing block, or a block without an execution means delivery. The person sees a `Prompt dropped by a hook` line.
+- **A Stop was allowed while the wait was live.** The notification of its end is always delivered, even if the wait ends while the Stop hooks still run, because Ralph and the KB promotion gate defer on live background work and rely on its end to wake the session.
+- **Interrupted.** A wait that exits `75` with a printed continuation is started again with exactly that command. A continuation is run only when it matches the closed `jobs wait` grammar and names no job outside the original wait. A wait that Claude Code stopped at its background time limit is started again for the jobs without a terminal block. The mod asks for two hours, the longest limit Claude Code allows by default. The model is told only if the interrupted output holds something new.
+- **Interrupted repeatedly.** After five resumes of one wait the mod stops, delivers the notification, and gives the model the command to run.
+- **Anything else** is delivered unchanged and is never started again.
+
+### When a wait cannot start
+
+The model is told once why, and is given the command to run itself. The note arrives with its next request, or as a Stop block when the turn is ending. After an API error or a refusal it waits for the next turn. If Claude Code refuses the note, the mod keeps the jobs and tries again at the next boundary.
+
+Some headless sessions stop background commands at the final response, which Claude Code reports as `backgroundEndsWithFinalResponse`. No notification can follow there, so the mod stops that wait, treats the start as refused, and starts no more waits in that session. The session job guard then blocks as it would without the mod. This is tested against a fake host only: `claude -p` on 2.1.325 and 2.1.345 did not set the field and waited for the background task.
+
+### Guidance
+
+While active, the mod adds a `session` section to the system prompt through `prompt.compose`. It says that launches are waited on automatically, that the model may still wait in the foreground for results it needs now, and that it must not start another background wait for the same jobs. The fragments under `clients/inject/` do not mention the mod, so a session without it keeps the existing guidance.
+
+### Permissions and sandbox
+
+A mod's own `$.tool.call` opens no dialog. Measured on 2.1.345, it runs under an `ask` rule and past a deny rule. The mod therefore asks `$.tool.check` about the exact call first and runs it only on `allow`. On `ask` or `deny` the model is told to run the wait itself, under the session's normal permission handling. The mod registers no `tool.check` hook, so it never changes a verdict.
+
+`session-start.mjs` installs a user-wide `Bash(coral-cli *)` allow rule. With that rule the verdict was `allow` on 2.1.286, 2.1.325, and 2.1.345 in the default, `dontAsk`, and `plan` modes, and with the sandbox enabled. An `ask` or deny rule of the person or organization takes precedence over it. In the first session with a new configuration, measured on 2.1.345, the rule takes effect a few seconds after the session starts. Until then the verdict is `ask`.
+
+- `PreToolUse` hooks run on the mod's call. `bash-rewrite.mjs` therefore supplies the bridge PATH, `CORAL_OWNER`, and live-work tracking, as for the model's own commands. `$.tool.check` runs no such hook, so the automatic approval in `bash-rewrite.mjs` does not affect the verdict.
+- The wait sets `dangerouslyDisableSandbox: true`, because the Coral CLI does not work inside the sandbox.
+
 ## Session job guard
 
 `bash-rewrite.mjs` defaults `CORAL_OWNER` to the hook's `session_id` for commands invoking `coral-cli`, preserving an already-set value. It also records each Coral wait command in the session's live-work registry. Wait detection matches `coral-cli jobs wait`. It also recognizes a literal `timeout N` or `timeout --preserve-status N` (also with `gtimeout`) prefix.
 
 `session-job-guard.mjs` runs on Stop for Claude, Codex, and Copilot. It queries `coral-cli jobs list --mine --unwaited --json` with the session owner and the plugin bridge on PATH, with a two-second subprocess timeout. Rows with missing or malformed job IDs or execution ordinals are filtered; valid rows still participate. A nonempty valid result blocks the stop with `coral-cli jobs wait <ids>`, with `--all` for several jobs and separate commands above the CLI batch limit. Each wait admits each job's latest execution when it runs. Empty results, missing session ids, query errors, and timeouts allow the stop. All hosts receive flat `{ decision: "block", reason }` output through `writeHookOutput`.
+
+On Claude Code, the [job-wait mod](#job-wait-mod) adds `coral_waited_executions` to the Stop input: the `{ jobId, execution }` pairs whose wait it started during this Stop. The guard leaves out rows that match both fields, because a wait that has just started may not be attached to the coordinator when the guard asks. An older execution of the same job does not match.
 
 The registry records the blocked set of `(jobId, execution)` pairs. A repeated Stop whose valid rows are all in that set passes, regardless of ordering or omitted members, so ignoring one reminder cannot trap the session. Any new job or execution blocks once with a fresh wait command, including a queued continuation after its predecessor was released or while an old wait remains attached. A Coral wait command clears the previous block marker.
 

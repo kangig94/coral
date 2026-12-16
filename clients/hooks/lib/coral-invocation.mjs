@@ -1,5 +1,6 @@
 const ASSIGNMENT = String.raw`[A-Za-z_]\w*=(?:[^\s'"\\;&|()]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")*`;
-const COMMAND_LEAD = String.raw`(?:(?:${ASSIGNMENT}|time|!|\{|if|then|elif|else|while|until|do)\s+)*`;
+const LEAD_WORDS = ['time', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do'];
+const COMMAND_LEAD = String.raw`(?:(?:${ASSIGNMENT}|${LEAD_WORDS.join('|')}|\{)\s+)*`;
 const COMMAND_POSITION = String.raw`(?:^|[\n;&|(\x60])\s*${COMMAND_LEAD}coral-cli`;
 
 const INVOCATION_RE = new RegExp(`${COMMAND_POSITION}(?=\\s|$|[;&|)\\x60])`);
@@ -13,6 +14,38 @@ export function textInvokesCoralCli(text) {
 export function textInvokesCoralWait(text) {
   const { commandText, tokens } = scanCommand(text);
   return WAIT_INVOCATION_RE.test(commandText) || tokensInvokeCoral(tokens, true);
+}
+
+/** Every `coral-cli jobs <action>` that stands in command position, with its arguments unquoted. */
+export function coralJobsCommands(text) {
+  const { tokens } = scanCommand(text);
+  const commands = [];
+  let atCommandStart = true;
+  let current;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.kind === 'separator') {
+      atCommandStart = true;
+      current = undefined;
+    } else if (token.kind === 'redirect') {
+      i++;
+    } else if (!atCommandStart) {
+      current?.args.push(token.value);
+    } else if (!isCommandPrefix(token.raw)) {
+      atCommandStart = false;
+      if (isCoralCommandWord(tokens, i, true)) while (tokens[i].raw !== 'coral-cli') i++;
+      if (tokens[i].raw === 'coral-cli' && tokens[i + 1]?.raw === 'jobs' && tokens[i + 2]?.kind === 'word') {
+        current = { action: tokens[i + 2].raw, args: [] };
+        commands.push(current);
+        i += 2;
+      }
+    }
+  }
+  return commands;
+}
+
+function isCommandPrefix(word) {
+  return LEAD_WORDS.includes(word) || /^[A-Za-z_]\w*=/.test(word);
 }
 
 function tokensInvokeCoral(tokens, wait = false) {

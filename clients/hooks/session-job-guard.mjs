@@ -30,8 +30,11 @@ try {
     env: { ...process.env, CORAL_OWNER: input.session_id, PATH: `${bridgeDir}:${process.env.PATH ?? ''}` },
   }));
   if (!Array.isArray(rows)) process.exit(0);
+  // A wait started during this Stop may not be attached yet, so the query can still report its jobs as unwaited.
+  const started = Array.isArray(input.coral_waited_executions) ? input.coral_waited_executions : [];
+  const waited = new Set(started.map((job) => `${job?.jobId}:${job?.execution}`));
   const jobs = rows.filter((job) => typeof job?.jobId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(job.jobId) &&
-    Number.isSafeInteger(job.execution) && job.execution >= 1);
+    Number.isSafeInteger(job.execution) && job.execution >= 1 && !waited.has(`${job.jobId}:${job.execution}`));
   if (jobs.length === 0) process.exit(0);
   if (jobGuardAlreadyBlocked(projectDir, input.session_id, jobs)) process.exit(0);
 
