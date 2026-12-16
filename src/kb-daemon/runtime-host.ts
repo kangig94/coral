@@ -1,6 +1,6 @@
 import { ExecutionFinisher, readExecutionFinishingState } from '../jobs/finishing.js';
 import { createDefaultStoreReadContext } from '../read-model/read-context.js';
-import { loadRetainedCurrentJob } from '../jobs/retained-current.js';
+import { certifyJobLocation } from '../jobs/location-recovery.js';
 import { renderWorkflowReport } from '../workflow/result-report.js';
 declare const __VERSION__: string;
 
@@ -470,15 +470,7 @@ function createKbDaemonProgressStore({
       (jobId) => {
         const epochKey = jobLocations.read(jobId)?.epochKey;
         if (epochKey === undefined) throw new Error(`Terminal has no job location: ${jobId}`);
-        const location = loadRetainedCurrentJob(
-          progressStore.getDb(),
-          epochKey,
-          jobId,
-          runtime.paths.coral.exports.jobsRoot,
-          renderWorkflowReport,
-        );
-        if (location?.detail.kind !== 'recorded') throw new Error(`Terminal has no job detail: ${jobId}`);
-        jobLocations.recordExecutionDetails(jobId, location.executions ?? [], location.detail.value);
+        certifyJobLocation(jobLocations, epochKey, progressStore.getDb(), jobId);
       },
     );
   }

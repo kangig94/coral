@@ -4,7 +4,6 @@ import { observeDurableRecoveryContainmentFor } from './services/recovery/lifecy
 import { readDurableCliContainmentStatus } from '../jobs/runtime-meta-store.js';
 import { ExecutionFinisher, readExecutionFinishingState } from '../jobs/finishing.js';
 import { hasProviderOperationForJob } from '../store/provider-operation-journal.js';
-import { loadRetainedCurrentJob } from '../jobs/retained-current.js';
 import { observeRecoveryPhase, startRecoveryPhase, type RecoveryObservation } from '../recovery/phase-observation.js';
 import type { ProgressSource } from '../jobs/wait/contract.js';
 import { visitJobProgress } from '../jobs/read-queries.js';
@@ -63,7 +62,7 @@ import { assertDescriberCoverage } from '../read-model/event-describers.js';
 import { aggregateWorkflowUsage } from '../jobs/workflow-usage.js';
 import { JobStore } from '../jobs/store.js';
 import { JobLocationIndex } from '../jobs/location-index.js';
-import { createJobLocationRecoveryRetryPlan } from '../jobs/location-recovery.js';
+import { certifyJobLocation, createJobLocationRecoveryRetryPlan } from '../jobs/location-recovery.js';
 import { RecoveryContainment } from '../recovery/containment.js';
 import { RecoveryQuarantineStore } from '../recovery/quarantine.js';
 import { deriveLaunchReadiness } from '../jobs/launch-readiness.js';
@@ -485,15 +484,7 @@ function createCoordinatorJournalAssembly({
       progressStore.configureResultExports(jobLocations);
       const epochKey = jobLocations.read(jobId)?.epochKey;
       if (epochKey === undefined) throw new Error(`Terminal has no job location: ${jobId}`);
-      const location = loadRetainedCurrentJob(
-        progressStore.getDb(),
-        epochKey,
-        jobId,
-        runtime.paths.coral.exports.jobsRoot,
-        renderWorkflowReport,
-      );
-      if (location?.detail.kind !== 'recorded') throw new Error(`Terminal has no job detail: ${jobId}`);
-      jobLocations.recordExecutionDetails(jobId, location.executions ?? [], location.detail.value);
+      certifyJobLocation(jobLocations, epochKey, progressStore.getDb(), jobId);
     },
   );
   const observeCommitted = createJournalCommitObserver(

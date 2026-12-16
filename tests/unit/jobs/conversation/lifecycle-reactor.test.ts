@@ -11,6 +11,7 @@ import {
   restoreStagePath,
   verifyConversationRestore,
 } from '#src/jobs/conversation/provider-artifact-archive.js';
+import * as conversationQueries from '#src/jobs/conversation/read-queries.js';
 import { RecoveryContainment, canonicalRecoveryRevision } from '#src/recovery/containment.js';
 import { eventRevisionFields } from '#src/recovery/row-revision-fields.js';
 import { RecoveryQuarantineStore } from '#src/recovery/quarantine.js';
@@ -323,6 +324,21 @@ describe('job conversation lifecycle reactor', () => {
     await h.reactor.scanStartup(h.lifetime.signal, { record });
     expect(record).toHaveBeenCalledExactlyOnceWith('job-conversation-retention', { subjects: 2 });
     expect(h.providerEffects).toEqual([]);
+  });
+
+  it('reads no settled execution at startup or admission', async () => {
+    const h = harness();
+    await seed(h);
+    await finish(h);
+    await seed(h, OTHER_EXECUTION_JOB_ID);
+    const read = vi.spyOn(conversationQueries, 'readProjectionJobConversation');
+    const record = vi.fn();
+    await h.reactor.scanStartup(h.lifetime.signal, { record });
+    expect(record).toHaveBeenCalledExactlyOnceWith('job-conversation-retention', { subjects: 1 });
+    h.reactor.admitRetention();
+    await h.reactor.waitForIdle();
+    expect(new Set(read.mock.calls.map(([, jobId]) => jobId))).toEqual(new Set([OTHER_EXECUTION_JOB_ID]));
+    expect(h.providerEffects).toHaveLength(2);
   });
 
   it('startup discovers existing durable requests and admission backfills them', async () => {

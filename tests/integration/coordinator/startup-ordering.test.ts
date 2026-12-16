@@ -141,6 +141,78 @@ describe('coordinator pending workflow execution recovery', () => {
     }
   });
 
+  it('leaves a job the running coordinator saw end unread at the next boot', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'coral-startup-location-claim-home-'));
+    const pluginRoot = mkdtempSync(join(tmpdir(), 'coral-startup-location-claim-plugin-'));
+    tempRoots.push(home, pluginRoot);
+    mkdirSync(join(pluginRoot, 'bridge'), { recursive: true });
+    writeFileSync(
+      join(pluginRoot, 'bridge', 'manifest.json'),
+      JSON.stringify({ bundleHash: '0123456789abcdef', flavor: 'prod' }) + '\n',
+      'utf-8',
+    );
+    vi.stubEnv('HOME', home);
+    const runtime = createRealRuntime('prod', { baseDir: join(home, '.coral') });
+    const projectRoot = canonicalizeWorkDir(home, home);
+    const boots: {
+      store: JobsStartupContext['progressStore'];
+      index: JobLocationIndex;
+      subjects: number;
+      reads: number;
+    }[] = [];
+    const createPlan = locationRecovery.createJobLocationRecoveryRetryPlan;
+    vi.spyOn(locationRecovery, 'createJobLocationRecoveryRetryPlan').mockImplementation(
+      (index, epochKey, store, subject) => {
+        const boot = { store: store as JobsStartupContext['progressStore'], index, subjects: 0, reads: 0 };
+        boots.push(boot);
+        return createPlan(index, epochKey, store, subject, {
+          record: (source, counts) => {
+            if (source !== 'job-locations') return;
+            boot.subjects += counts.subjects ?? 0;
+            boot.reads += counts.reads ?? 0;
+          },
+        });
+      },
+    );
+    const run = async (whileServing: () => void): Promise<void> => {
+      const coordinator = createCoordinatorServer({
+        onFatalShutdownError: vi.fn(),
+        runtime,
+        pluginRoot,
+        kbDaemonSupervisor: createMockKbDaemonSupervisor(),
+        recoverPersistedDiscussFn: async () => {},
+        writeBackendInfoFn: () => true,
+        removeBackendInfoIfOwnerFn: () => {},
+        createServerFn: (handler) => createServer(handler),
+        listenFn: async () => ({ port: 0, host: '127.0.0.1' }),
+        closeServerFn: async () => {},
+      });
+      try {
+        await coordinator.start();
+        whileServing();
+      } finally {
+        await coordinator.shutdown('test-teardown');
+        await coordinator.waitForShutdown();
+      }
+    };
+    const jobId = '10000000-0000-4000-8000-000000000008';
+    await run(() => {
+      const [{ store }] = boots;
+      initTestJob(store, {
+        jobId,
+        projectRoot,
+        backendNamespace: 'startup-ordering',
+        conversation: testConversationFacet('codex', projectRoot),
+      });
+      store.appendProgress(jobId, 'running');
+      commitJobTerminal(store, jobId, 1, { content: 'done', outcome: { kind: 'completed' }, durationMs: 1 });
+    });
+    await run(() => undefined);
+    expect(boots).toHaveLength(2);
+    expect(boots[1].index.read(jobId)?.disposition).toBe('terminal');
+    expect({ subjects: boots[1].subjects, reads: boots[1].reads }).toEqual({ subjects: 0, reads: 0 });
+  });
+
   it.each([false, true])('recovers a queued workflow child with transferred=%s', async (transferred) => {
     const home = mkdtempSync(join(tmpdir(), 'coral-startup-queued-workflow-home-'));
     const pluginRoot = mkdtempSync(join(tmpdir(), 'coral-startup-queued-workflow-plugin-'));

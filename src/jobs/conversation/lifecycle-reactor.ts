@@ -33,7 +33,7 @@ import { RecoveryQuarantineStore } from '../../recovery/quarantine.js';
 import { EXECUTION_RETRY_MS, type RetentionSettlement } from '../finishing.js';
 import { executionKey, retentionActionKey, type ExecutionAddress } from '../execution-address.js';
 import { jobRetentionDiscardRequestedBodySchema, type JobRetentionDiscardRequestedBody } from '../event-bodies.js';
-import { readProjectionJobConversation, listProjectionConversationEntries } from './read-queries.js';
+import { readProjectionJobConversation } from './read-queries.js';
 import { collectArtifactHandles } from './artifact-discard.js';
 import {
   archiveProviderArtifactsForJob,
@@ -119,10 +119,10 @@ export class LifecycleReactor {
     this.admitted = true;
     const requests = this.options
       .db()
-      .prepare<
-        [],
-        EventsRow
-      >("SELECT * FROM events WHERE stream_kind = 'job' AND type = 'job.retention.discard.requested' ORDER BY seq")
+      .prepare<[], EventsRow>(
+        `SELECT * FROM events WHERE stream_kind = 'job' AND type = 'job.retention.discard.requested'
+        AND stream_id IN (SELECT job_id FROM projection_jobs WHERE finishing = 1) ORDER BY seq`,
+      )
       .all();
     for (const row of requests) {
       const action = jobRetentionDiscardRequestedBodySchema.parse(decodeStoredBody(row, this.options.readCtx));
@@ -199,9 +199,14 @@ export class LifecycleReactor {
         return { kind: 'quarantine', detail: errorMessage(fault.error) };
       },
     });
-    observation?.record(BOUNDARY, {
-      subjects: listProjectionConversationEntries(this.options.db()).filter((entry) => entry.finishing).length,
-    });
+    const finishing = this.options
+      .db()
+      .prepare<
+        [],
+        { count: number }
+      >("SELECT COUNT(*) AS count FROM projection_jobs WHERE finishing = 1 AND job_kind = 'provider'")
+      .get();
+    observation?.record(BOUNDARY, { subjects: finishing?.count ?? 0 });
   }
 
   async retentionAction(address: ExecutionAddress): Promise<Omit<JobRetentionDiscardRequestedBody, 'execution'>> {

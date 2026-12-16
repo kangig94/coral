@@ -466,7 +466,7 @@ clients/bridge/manifest.json                    -> embedded build identity + has
 ~/.coral/gen2/run*/coordinator.lock            -> per-flavor coordinator singleton lock
 ~/.coral/gen2/data*/store/epoch-<N>/store.db   -> Journal authority and projections by flavor; retained epochs may live at protected mapped addresses
 ~/.coral/gen2/run*/upgrade.v1.json            -> durable pending upgrade, blockers, attempt, and completion receipt
-~/.coral/gen2/data*/job-locations.v1/         -> job-to-epoch locations, terminal records, and result-release certificates
+~/.coral/gen2/data*/job-locations.v1/         -> job-to-epoch locations, terminal records, result-release certificates, and recovery evidence
 ~/.coral/gen2/data*/epoch-closure.v1/         -> execution closure evidence outside the epochs it may release
 ~/.coral/gen2/data*/store/store.db              -> previous-generation flat store retained as one-time residue
 projection_jobs in the current store.db        -> latest execution plus provider conversation binding and continuity

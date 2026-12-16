@@ -12,10 +12,12 @@ import { jobRetentionDiscardRequestedBodySchema } from '../event-bodies.js';
 import { readExecutionAcceptedOutcomeEvent } from '../execution-journal.js';
 import { retentionActionKey } from '../execution-address.js';
 
+/** Only a finishing execution can still owe retention; an exact retry must still reach a request already settled. */
 function scanRetentionRequests(db: Database, ctx: StoreReadContext, subject?: RecoverySubject): EventsRow[] {
   return db
     .prepare<[], EventsRow>(
-      "SELECT * FROM events WHERE stream_kind = 'job' AND type = 'job.retention.discard.requested' ORDER BY seq",
+      `SELECT * FROM events WHERE stream_kind = 'job' AND type = 'job.retention.discard.requested'
+      ${subject === undefined ? 'AND stream_id IN (SELECT job_id FROM projection_jobs WHERE finishing = 1)' : ''} ORDER BY seq`,
     )
     .all()
     .filter((row) => {

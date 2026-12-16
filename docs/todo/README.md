@@ -323,6 +323,20 @@ can ship independently, but only as the whole-directory move its start condition
 | [`socket-address-ownership.md`](./socket-address-ownership.md) | Current fallback paths share an installation namespace and published legacy addresses are guarded. Provider roles still bind after a check in another process; macOS ACL grants remain unobserved, and an unpublished legacy custom address can escape the startup observation window. |
 | [`shared-tmp-ownership.md`](./shared-tmp-ownership.md) | Job files have private modes, but `jobsDir` still uses a predictable shared parent. Choose its namespace and mode; establish the harness's ownership of `/tmp/claude-<uid>` before hooks record under it. |
 | [`run-directory-residue.md`](./run-directory-residue.md) | **Provider-socket cleanup unassigned.** A 2026-08-24 census found 21 unbound provider socket entries spread across seven dates. `clearStaleSocket` in `src/transport/ipc/server.ts` reclaims the coordinator socket before bind; `createControlEndpoint` in `src/provider-proxy/control-endpoint.ts` binds provider roles without an established equivalent sweep. Attribute the residue and choose an owner that can prove listener absence. |
+| [`job-location-recovery-stops-after-one-failure.md`](./job-location-recovery-stops-after-one-failure.md) | One failed job-location recovery leaves an `until-cleared` quarantine row that every later boot skips, while its hold promises a retry at the next start. The manual clear is no exit under principle 12. Decide the retry together with a per-job disposition for an underivable location, which today voids every other job's claim. |
+
+The job-location entry shares no fix with [`quarantine-terminal-without-session.md`](./quarantine-terminal-without-session.md):
+that one re-evaluates rows whose source stopped yielding a subject, and this source yields its subject on every boot.
+
+---
+
+## Startup work that grows with job history
+
+One entry. It came out of the same review as `job-location-recovery-stops-after-one-failure` and can ship without it.
+
+| | |
+| --- | --- |
+| [`launch-and-startup-scan-every-job-location.md`](./launch-and-startup-scan-every-job-location.md) | `controllerBuild` and the startup retirement and succession readers still parse every job-location record on the way to a serving coordinator. Unmeasured on real data; time them on a store copy first. |
 
 ---
 
