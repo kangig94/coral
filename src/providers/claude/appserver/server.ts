@@ -8,7 +8,7 @@ import type * as ClaudePty from '@lydell/node-pty';
 
 import { resolveStrictBundleIdentity } from '../../../infra/bundle-manifest.js';
 import { errorMessage, thrownErrnoCode } from '../../../infra/error-format.js';
-import { resolveProviderExecutable, windowsCommandName } from '../../../infra/windows-shell.js';
+import { resolveProviderLaunch, windowsCommandName } from '../../../infra/windows-shell.js';
 import {
   CLAUDE_BROKER_BUSY_RPC_CODE,
   ClaudeBrokerSendUnansweredError,
@@ -249,17 +249,14 @@ export function createNodeClaudeChildFactory(
       );
     }
     const env = buildClaudeChildEnv(options.env);
-    const child = pty.spawn(
-      resolveProviderExecutable(windowsCommandName('claude'), env, statSync),
-      buildClaudeChildArgs(options),
-      {
-        name: 'xterm-256color',
-        cols: 120,
-        rows: 30,
-        cwd: options.cwd || undefined,
-        env,
-      },
-    );
+    const launch = resolveProviderLaunch(windowsCommandName('claude'), buildClaudeChildArgs(options), env, statSync);
+    const child = pty.spawn(launch.command, launch.args, {
+      name: 'xterm-256color',
+      cols: 120,
+      rows: 30,
+      cwd: options.cwd || undefined,
+      env,
+    });
 
     const exitHandlers = new Set<
       (event: { code: number | null; signal: NodeJS.Signals | string | number | null; error?: Error }) => void
@@ -333,8 +330,13 @@ export function createNodeClaudePrintChildFactory(
 ): (options: SpawnClaudePrintChildOptions) => ClaudePrintChild {
   return (options: SpawnClaudePrintChildOptions): ClaudePrintChild => {
     const env = buildClaudeChildEnv(options.env);
-    const command = resolveProviderExecutable(windowsCommandName('claude'), env, statSync);
-    const child = spawn(command, buildClaudePrintChildArgs(options), {
+    const launch = resolveProviderLaunch(
+      windowsCommandName('claude'),
+      buildClaudePrintChildArgs(options),
+      env,
+      statSync,
+    );
+    const child = spawn(launch.command, launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       cwd: options.cwd || undefined,
       shell: false,

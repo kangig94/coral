@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  resolveProviderExecutable,
-  shouldUseWindowsCommandShell,
-  windowsCommandName,
-} from '#src/infra/windows-shell.js';
+import { resolveProviderLaunch, shouldUseWindowsCommandShell, windowsCommandName } from '#src/infra/windows-shell.js';
 
 describe('windows shell command helpers', () => {
   it('leaves commands unchanged and disables shell outside Windows', () => {
@@ -41,11 +37,34 @@ describe('windows shell command helpers', () => {
       return { isFile: () => path === executable };
     };
     const env = { Path: ';.;bin;C:project;C:\\missing;"D:\\사용자 도구";C:\\other' };
-    expect(resolveProviderExecutable('codex.exe', env, stat, 'win32')).toBe(executable);
-    expect(visited).toEqual(['C:\\missing\\codex.exe', executable]);
-    expect(() => resolveProviderExecutable('codex.exe', {}, stat, 'win32')).toThrow(/PATH/);
-    expect(() => resolveProviderExecutable('.\\codex.exe', env, stat, 'win32')).toThrow(/absolute/);
-    expect(() => resolveProviderExecutable('codex.cmd', env, stat, 'win32')).toThrow(/command-shell/);
-    expect(resolveProviderExecutable('codex', {}, stat, 'linux')).toBe('codex');
+    expect(resolveProviderLaunch('codex.exe', [], env, stat, 'win32').command).toBe(executable);
+    expect(visited).toEqual(['C:\\missing\\codex.exe', 'C:\\missing\\codex.cmd', executable]);
+    expect(() => resolveProviderLaunch('codex.exe', [], {}, stat, 'win32')).toThrow(/PATH/);
+    expect(() => resolveProviderLaunch('.\\codex.exe', [], env, stat, 'win32')).toThrow(/absolute/);
+    expect(() => resolveProviderLaunch('\\codex.exe', [], env, stat, 'win32')).toThrow(/absolute/);
+    expect(() => resolveProviderLaunch('codex.cmd', [], env, stat, 'win32')).toThrow(/command-shell/);
+    expect(resolveProviderLaunch('codex', [], {}, stat, 'linux')).toEqual({ command: 'codex', args: [] });
+  });
+
+  it.each(['', '\\node_modules\\.bin'])('launches the npm Codex entry point at its PATH position (%s)', (suffix) => {
+    const prefix = 'C:\\한글 & tools';
+    const directory = prefix + suffix;
+    const script = prefix + '\\node_modules\\@openai\\codex\\bin\\codex.js';
+    const shim = directory + '\\codex.cmd';
+    const fallback = 'D:\\native\\codex.exe';
+    const files = new Set([shim, script, fallback]);
+    const env = { Path: directory + ';D:\\native' };
+    const args = ['app-server', '--help', '%PATH% & "two words"'];
+    const resolve = () =>
+      resolveProviderLaunch('codex.exe', args, env, (path) => ({ isFile: () => files.has(path) }), 'win32');
+    expect(resolve()).toEqual({ command: process.execPath, args: [script, ...args] });
+    files.delete(shim);
+    expect(resolve()).toEqual({ command: fallback, args });
+    files.add(shim);
+    files.delete(script);
+    expect(resolve()).toEqual({ command: fallback, args });
+    files.add(script);
+    files.add(directory + '\\codex.exe');
+    expect(resolve()).toEqual({ command: directory + '\\codex.exe', args });
   });
 });

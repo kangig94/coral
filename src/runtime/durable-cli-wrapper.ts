@@ -21,7 +21,7 @@ import {
 } from '../infra/process-supervision.js';
 import { providerHostObservationSchema } from '../infra/provider-host-observation.js';
 import { createRealTimePort } from '../infra/time.js';
-import { resolveProviderExecutable } from '../infra/windows-shell.js';
+import { resolveProviderLaunch } from '../infra/windows-shell.js';
 
 const GROUP_FINALIZER_MODE = '--finalize-group';
 const PROVIDER_HOST_MODE = '--provider-host';
@@ -764,7 +764,8 @@ function runProviderHost(command: string | undefined, args: string[]): void {
   const spawnProvider = (providerCommand: string): void => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(resolveProviderExecutable(providerCommand, process.env, statSync), args.slice(0, -1), {
+      const launch = resolveProviderLaunch(providerCommand, args.slice(0, -1), process.env, statSync);
+      child = spawn(launch.command, launch.args, {
         stdio: 'inherit',
         env: process.env,
         shell: false,
