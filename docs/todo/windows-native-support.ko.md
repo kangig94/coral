@@ -218,7 +218,25 @@ Windows PowerShell에서 파이프 검사 12건과 빌드 전환 검사 3건이 
 
 `node scripts/check-windows-backend.mjs --supervisor-loss`는 임시 플러그인에서 원래 supervisor를 종료한 뒤 첫 대체 supervisor의 IPC만 끊는다. 수정 전에는 15초 동안 해당 프로세스가 종료되지 않았다. 수정 후에는 종료 코드 0과 다음 supervisor의 감시 기록을 확인했다. coordinator PID와 인스턴스 ID, 공개 파이프 주소가 유지됐고 같은 빌드로의 업그레이드 요청도 생기지 않았다.
 
-PID가 재사용됐거나 점유 상태가 불명확하면 잠금 반납을 보류한다. IPC가 연결된 채 supervisor 자체가 응답하지 않는 경우와 인계 중인 자식이 남아 있는 경우는 이 자동 교체의 대상에서 제외한다.
+PID가 재사용됐거나 점유 상태가 불명확하면 잠금 반납을 보류한다. 인계 중인 자식이 남아 있는 경우에도 기존 supervisor가 감시를 계속한다.
+
+### 5단계 후속 작업 — IPC 연결을 유지한 채 멈춘 대체 supervisor
+
+같은 빌드의 기존 coordinator를 인수한 대체 supervisor가 응답하지 않으면 다음 순서로 복구한다.
+
+1. 마지막 유효 응답 후 10분이 지나면 새 확인 요청을 보내고 30초를 기다린다. 유효한 응답이 오면 교체를 취소한다.
+2. supervisor의 생성 시각과 coordinator의 실행 기록을 대조한다. 기존 coordinator만 실행 중이고 인계 요청이나 진행 중인 업그레이드가 없을 때 IPC를 닫는다. supervisor가 직접 잠금을 반납하고 종료할 수 있도록 30초를 더 기다린다.
+3. 여전히 종료되지 않으면 같은 조건을 다시 확인하고 coordinator가 기동할 때 얻은 자식 프로세스 핸들로 종료한다. 실제 종료를 관측하고 잠금을 확인한 뒤에만 다음 supervisor를 띄운다.
+
+인계 요청을 보낸 시점부터 자식의 종료 또는 기동 거부를 확인할 때까지는 PID나 실행 기록이 아직 없어도 교체를 보류한다. coordinator가 직접 끊지 않은 IPC 연결의 단절만으로는 강제 종료하지 않는다. 절전 등으로 coordinator의 감시 주기가 크게 지연된 경우에도 깨어난 직후 곧바로 강제 종료하지 않는다.
+
+가상 시계 검사는 Windows CI에 포함했다. 실제 10분의 무응답과 두 번의 유예 시간을 확인하는 장시간 검사는 빌드 후 PowerShell에서 별도로 실행한다.
+
+```powershell
+node scripts/check-windows-backend.mjs --supervisor-hang
+```
+
+Windows PowerShell에서 두 차례 실험했다. 대체 supervisor의 이벤트 루프를 멈춘 뒤 첫 빌드에서 662초, 최종 빌드에서 663초 후 해당 프로세스가 종료됐다. 두 경우 모두 새 supervisor가 같은 coordinator를 이어받았고 PID와 인스턴스 ID, 공개 파이프 주소가 유지됐다. 최종 빌드는 무응답 632초 시점에도 상태 요청에 응답했다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
