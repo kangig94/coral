@@ -38,6 +38,7 @@ jobs:
       - run: npm run typecheck:tests
       - run: npm run build
       - run: npm run verify:store-reset-build
+      - run: npm run test:capacity
       - name: Check test runner, native paths and simulated jobs on Windows
         run: >-
           npm exec -- vitest run --config vitest/default.ts
@@ -46,6 +47,7 @@ jobs:
           tests/unit/runtime/durable-storage.test.ts
           tests/unit/jobs/terminal/artifact.test.ts
           tests/unit/infra/fs-lock.test.ts
+          tests/unit/infra/windows-process-incarnation.test.ts
           tests/unit/infra/upgrade-intent.test.ts
           tests/unit/store/epoch-publication.test.ts
           tests/unit/store/epoch-directory-lock.test.ts

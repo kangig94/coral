@@ -89,6 +89,16 @@ PowerShell에서 빌드, 테스트 타입 검사, 저장소 초기화 번들 계
 
 별도 `npm run test:capacity`는 유지보수 잠금 해제 후에도 `committed` 대신 `not-published`를 반환해 실패했다. 이 인계 경로와 프로세스 종료 후의 세대 보유 기록 정리, 구버전 저장소 호환성 검증이 남아 있다.
 
+## 4단계 후속 작업 — 인계 상태 발행과 Windows 프로세스 식별
+
+유지보수 잠금을 해제한 뒤 인계 상태 발행이 보류된 원인은 쓰기 프로세스 식별 실패였다. 격리한 복제본에서 `writerIdentity`가 `legacy_source_writer_observation_unknown`을 반환하는 것을 확인했다. 이 PC에는 기존 Windows 조회에 사용하던 `wmic`가 없었다.
+
+[프로세스 식별](../../src/infra/node-process.ts)은 Windows PowerShell의 절대 경로로 프로필 없이 .NET의 `Process.StartTime.ToFileTimeUtc()`를 호출한다. 동기·비동기 모두 2초 제한을 유지하고, 결과는 반올림 없이 문자열로 비교한다. 자기 프로세스의 성공한 관찰만 재사용한다. 시각을 얻을 수 없으면 식별 불가로 처리한다. 이 값만으로 프로세스 종료를 허용하지 않는다. 기존 실험용 WMIC 토큰과 새 토큰의 혼용은 검증하지 않았다.
+
+[단위 테스트](../../tests/unit/infra/windows-process-incarnation.test.ts)는 PID 재사용, 비정상 응답, 비동기 조회 자식의 종료 추적 등을 다룬다. 별도 Node 부모와 자식이 서로를 조회한 실험에서도 동기·비동기 결과가 일치했고 자식 종료 후에는 식별값이 나오지 않았다. 외부 PID를 조회할 때마다 PowerShell을 시작하므로 반복 조회 비용이 남는다.
+
+Windows CI에 추가한 [인계 통합 테스트](../../tests/integration/coordinator/handoff-routing/status.integration.test.ts) 2건과 단위·불변조건 검사 21개 파일 263건이 로컬에서 통과했다. 유지보수 잠금을 보유하거나 쓰기 프로세스를 식별할 수 없으면 상태 DB가 생기지 않는다. 잠금 해제 후 쓰기 권한을 얻으면 발행이 완료된다. 전체 검사에서는 이전 실패 12건이 통과했으나 복구 중 손상 기록을 보고하는 검사가 실행마다 1~2건 실패했다.
+
 ## 변경 전 재현 결과 (285b8b96)
 
 원본 작업 트리와 사용자 상태를 보호하기 위해 임시 복제본을 사용했다. CLI 실험은 USERPROFILE, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR을 임시 경로로 분리했다.
@@ -136,7 +146,7 @@ npm.cmd run test:store-reset:integration
 
 ## 2. 백엔드 기동과 프로세스 식별
 
-[supervisor](../../src/coordinator-launch/supervisor.ts#L374)는 실행 파일 검증 후 [실행 소유권](../../src/coordinator-launch/ownership.ts#L232)을 얻는다. 이때 자기 프로세스의 생성 정보를 못 읽으면 종료 코드 1로 끝난다. 현재 Windows [동기](../../src/infra/node-process.ts#L205)·[비동기](../../src/infra/node-process.ts#L675) 조회는 모두 wmic에 의존하고, 이 PC에서 wmic 실행은 ENOENT였다. 플랫폼 이름이 등록돼 있다는 사실만으로 조회 가능성을 판단할 수 없다.
+[supervisor](../../src/coordinator-launch/supervisor.ts#L374)는 실행 파일 검증 후 [실행 소유권](../../src/coordinator-launch/ownership.ts#L232)을 얻는다. 이때 자기 프로세스의 생성 정보를 못 읽으면 종료 코드 1로 끝난다. Windows의 WMIC 의존성은 4단계에서 제거했다. PowerShell 실행이 제한된 환경에서도 진단과 복구 동작을 검증해야 한다.
 
 - Windows에서는 동일한 프로세스 핸들에서 [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)로 생성 시각을 읽고 PID 재사용을 구별한다. 동기·비동기 경로, 재시작 후 저장 기록 대조, 시간 제한과 진단을 일치시킨다. 식별값 일치는 종료 권한과 구분하고 대상 핸들을 검증한 후에만 종료한다.
 - [실행 전 발급한 작업 식별자 조회](../../src/infra/custody-process-ticket.ts#L96)는 Windows에서 unknown을 반환한다. 프로세스 생성과 PID 기록 사이에 부모가 죽어도 소유한 실행 단위를 다시 찾을 수 있어야 한다. 접근 거부나 시간 초과를 부재로 기록하면 중복 실행이 가능해진다.

@@ -7,6 +7,7 @@ import {
 } from 'node:child_process';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { readFile as readFileAsync } from 'node:fs/promises';
+import { win32 } from 'node:path';
 import { z } from 'zod';
 
 import { SIGTERM_GRACE_MS } from './process-constants.js';
@@ -202,16 +203,41 @@ function probeMacProcessIncarnation(pid: number): ProcessIncarnation | null {
   }
 }
 
+// Only this process's own successful observation is stable for the lifetime
+// of the module. A foreign PID can be reused between any two observations.
+let windowsSelf: ProcessIncarnation | undefined;
+
+function windowsIncarnationCommand(pid: number) {
+  const root = process.env.SystemRoot;
+  if (!root || !/^[a-z]:[\\/]/iu.test(root) || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fff_ffff) return null;
+  return {
+    file: win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
+    ],
+  };
+}
+
+function windowsIncarnation(pid: number, stdout: string): ProcessIncarnation | null {
+  // Preserve every FILETIME digit. A JS number would round the low bits.
+  const value = stdout.trim();
+  if (!/^[1-9]\d{17}$/u.test(value)) return null;
+  const token = `win32:${value}` as ProcessIncarnation;
+  if (pid === process.pid) windowsSelf = token;
+  return token;
+}
+
 function probeWindowsProcessIncarnation(pid: number): ProcessIncarnation | null {
+  if (pid === process.pid && windowsSelf !== undefined) return windowsSelf;
+  const command = windowsIncarnationCommand(pid);
+  if (!command) return null;
   try {
-    const raw = execFileSync(
-      'wmic',
-      ['process', 'where', `ProcessId=${pid}`, 'get', 'CreationDate', '/value'],
-      PROBE_EXEC_OPTIONS,
-    );
-    const match = raw.match(/CreationDate=(\d{14}\.\d+[+-]\d+)/) ?? raw.match(/CreationDate=(\d{14})/);
-    const value = match?.[1];
-    return value === undefined ? null : (`win32:${value}` as ProcessIncarnation);
+    const raw = execFileSync(command.file, command.args, { ...PROBE_EXEC_OPTIONS, windowsHide: true });
+    return windowsIncarnation(pid, raw);
   } catch {
     return null;
   }
@@ -677,17 +703,18 @@ async function probeWindowsProcessIncarnationAsync(
   terminate: ProcessIncarnationProbeTerminator,
   lease: ProcessIncarnationProbeLease,
 ): Promise<ProcessIncarnation | null> {
+  if (pid === process.pid && windowsSelf !== undefined) return windowsSelf;
+  const command = windowsIncarnationCommand(pid);
+  if (!command) return null;
   try {
     const { stdout } = await execFileAsync(
-      'wmic',
-      ['process', 'where', `ProcessId=${pid}`, 'get', 'CreationDate', '/value'],
-      asyncProbeExecOptions(processIncarnationProbeSignal()),
+      command.file,
+      command.args,
+      { ...asyncProbeExecOptions(processIncarnationProbeSignal()), windowsHide: true },
       terminate,
       lease,
     );
-    const match = stdout.match(/CreationDate=(\d{14}\.\d+[+-]\d+)/) ?? stdout.match(/CreationDate=(\d{14})/);
-    const value = match?.[1];
-    return value === undefined ? null : (`win32:${value}` as ProcessIncarnation);
+    return windowsIncarnation(pid, stdout);
   } catch {
     return null;
   }
