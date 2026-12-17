@@ -105,6 +105,7 @@ async function reconcileInheritedChild(
         : (installedBuild(slot.buildSetId)?.manifest ?? null);
     const intent = pendingIntent(runDir);
     if (
+      (process.platform !== 'win32' || !replacement || process.connected) &&
       repairBridge !== null &&
       incumbentManifest !== null &&
       intent !== null &&

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -27,6 +27,34 @@ Object.assign(env, {
   CODEX_HOME: join(home, '.codex'),
   CLAUDE_CONFIG_DIR: join(home, '.claude'),
 });
+
+// Exercise a real IPC disconnect in the isolated replacement only. Keep
+// the staged bundles and their integrity checks intact.
+const disconnect = join(home, 'disconnect');
+const released = join(home, 'released');
+if (testLoss) {
+  const preload = join(home, 'disconnect.cjs');
+  writeFileSync(
+    preload,
+    `
+    const fs = require('node:fs');
+    if (process.env.CORAL_RECOVERY_CHALLENGE && process.argv[1] === ${JSON.stringify(join(bridge, 'coral-sentinel.cjs'))}) {
+      const trigger = ${JSON.stringify(disconnect)};
+      const poll = setInterval(() => {
+        if (!fs.existsSync(trigger) || fs.readFileSync(trigger, 'utf8') !== String(process.pid)) return;
+        clearInterval(poll);
+        fs.unlinkSync(trigger);
+        process.once('disconnect', () => {
+          process.once('exit', (code) => fs.writeFileSync(${JSON.stringify(released)}, String(code)));
+        });
+        process.disconnect();
+      }, 100);
+      poll.unref();
+    }
+  `,
+  );
+  env.NODE_OPTIONS = `--require "${preload.replaceAll('\\', '/')}"`;
+}
 
 function backend(command) {
   return execFileSync(process.execPath, [cli, 'backend', command], {
@@ -156,6 +184,19 @@ async function replaceSupervisor(first) {
       TEST_SENTINEL: join(bridge, 'coral-sentinel.cjs'),
     },
   });
+  const replacement = await waitForSupervisor(first, supervision, incarnation, first.parent);
+  writeFileSync(disconnect, String(replacement));
+  for (let i = 0; i < 150 && !exited(replacement); i++) {
+    assert.deepEqual(current(), first);
+    await delay(100);
+  }
+  assert.ok(!existsSync(disconnect), 'Replacement did not receive the disconnect trigger');
+  assert.ok(exited(replacement), 'Disconnected replacement kept the supervisor lock');
+  assert.equal(readFileSync(released, 'utf8'), '0', 'Disconnected replacement did not exit cleanly');
+  return waitForSupervisor(first, supervision, incarnation, replacement);
+}
+
+async function waitForSupervisor(first, supervision, incarnation, previous) {
   const status = join(home, '.coral', 'gen2', 'run', 'launch-status.v1.json');
   for (let i = 0; i < 300; i++) {
     assert.equal(exited(first.pid), false, 'Coordinator exited with its supervisor');
@@ -165,10 +206,11 @@ async function replaceSupervisor(first) {
           entry.launchId === supervision.launchId &&
           entry.child.pid === first.pid &&
           entry.child.incarnation === incarnation &&
-          entry.supervisor.pid !== first.parent,
+          entry.supervisor.pid !== previous,
       );
       if (evidence && !exited(evidence.supervisor.pid)) {
         checkStatus();
+        assert.deepEqual(current(), first);
         return evidence.supervisor.pid;
       }
     }
@@ -207,7 +249,8 @@ try {
   checkStatus();
   await shutdown(next);
   console.log('Verified concurrent Windows backend startup, reuse, shutdown and same-home restart.');
-  if (testLoss) console.log('Verified supervisor replacement and inherited coordinator health.');
+  if (testLoss)
+    console.log('Verified supervisor replacement after process loss and IPC disconnect without a coordinator restart.');
   if (testRelay) console.log('Verified relay replacement without restarting the coordinator or supervisor.');
 } finally {
   if (existsSync(record)) {

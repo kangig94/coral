@@ -18,6 +18,7 @@ import { spawnAdmittedChild } from './child-process.js';
 import { superviseActiveChild, superviseAdoptedChild } from './active-child.js';
 import { controllerBuild } from './controller-build.js';
 import { admitSupervisorExecutable, type ExecutableRefusal } from './executable.js';
+import { replacementServing } from './health.js';
 import { incumbentLiveness, observedLaunchIncumbent, publishedNativeSupervision } from './incumbent.js';
 import { type ReconcileInheritedInput, reconcileInheritedChildren } from './inherited-children.js';
 import { type OwnerHandle, acquireLaunchOwnership } from './ownership.js';
@@ -217,6 +218,34 @@ async function releaseToInheritedSupervision(
   const { record, runDir, originalManifest, original, replacement, repairBridge } = session;
   const executable = original.executable;
   const observedInherited = record.read().launch;
+  // A disconnected replacement cannot receive another challenge or relay
+  // succession. Let its live source nominate again after our lock is released.
+  // Never abandon a repair child or a launch whose custody is uncertain.
+  if (
+    process.platform === 'win32' &&
+    replacement &&
+    !process.connected &&
+    observedInherited?.child?.pid === process.ppid
+  ) {
+    if (
+      observedInherited.phase !== 'serving' ||
+      observedInherited.terminationAt !== undefined ||
+      observedInherited.child.incarnation !== process.env.CORAL_RECOVERY_SOURCE_INCARNATION ||
+      record.read().owner.mode !== 'recovering' ||
+      repairBridge?.busy() ||
+      (await replacementServing(runDir, originalManifest.flavor, process.ppid)) !== true ||
+      session.owner.lost ||
+      !record.hasAuthority(session.owner.current) ||
+      record.read().launch !== observedInherited ||
+      !record.supervisionEligible(observedInherited) ||
+      record.children().some((slot) => slot !== observedInherited && slot.phase !== 'exited') ||
+      record.hasUnknownOccupancy() ||
+      !isRecoverySourceParent()
+    )
+      return false;
+    repairBridge?.close();
+    return true;
+  }
   if (
     observedInherited !== null &&
     observedInherited.phase === 'serving' &&
