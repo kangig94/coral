@@ -153,7 +153,23 @@ node scripts/check-windows-backend.mjs --supervisor-loss
 
 이 검사는 임시 플러그인의 supervisor 경로와 생성 시각을 검증한 후 그 프로세스만 강제 종료한다. 원래 coordinator의 생존과 대체 supervisor의 정상 상태 관찰, CLI 상태 응답, 종료, 불필요한 업그레이드 기록 부재, 같은 홈 재기동을 검증한다. Windows CI 대상 단위 검사 30개 파일 356건, 파이프 통합 검사 7건, 인계 통합 검사 2건이 로컬에서 통과했다. 강제 종료 검사에서는 생성 시각이 100ns 다른 대상의 생존과 정확히 일치한 시험용 프로세스의 종료를 확인했다.
 
-다른 빌드로 실시간 업그레이드할 때의 리스너와 연결 인계는 여전히 미해결이다. supervisor가 살아 있지만 응답하지 않는 경우, 파이프 생성부터 DACL 적용까지의 경쟁, 릴리스 번들과 실제 플러그인 진입점, provider 실행과 작업 복구도 추가 검증이 필요하다.
+### 5단계 후속 작업 — 서로 다른 빌드 사이의 실시간 인계
+
+Windows에서 기존 방식으로 named pipe 리스너를 자식에게 보내면 Node가 `handle.setSimultaneousAccepts is not a function` 오류를 냈다. 이제 Windows에서는 중계 프로세스 하나가 기본 파이프와 호환용 파이프를 계속 열어 둔다. 각 coordinator는 주소마다 `127.0.0.1`에 임시 포트를 하나 열고, 중계 프로세스와 상호 인증한 연결만 받아들인다. 공개 주소와 부팅 토큰은 전환 전후에 유지된다. 마지막 coordinator가 제어 연결을 닫으면 중계 프로세스도 종료한다.
+
+새 coordinator는 기존 인계 절차에서 리스너 확인을 마치고 커밋 기한을 받으면 모든 주소의 목적지를 한 번에 바꾼다. 이전 coordinator에 남아 있던 연결과 수신 중인 프레임은 기존 자식 IPC로 넘긴다. 인계를 취소하면 이전 coordinator가 목적지를 되돌린다. Linux와 macOS에서는 기존 리스너 전달 방식을 유지한다.
+
+```powershell
+npm run build
+npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
+npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/windows-succession.test.ts
+```
+
+Windows CI 대상 31개 파일 363건, 파이프 검사 9건, 빌드 전환 검사 1건, 기존 인계 검사 2건이 로컬에서 통과했다. 기본 주소와 호환 주소의 동시 전환과 원복, 인증 실패 거부, 프레임을 두 번에 나눠 보낸 요청의 응답을 확인했다. 동시 기동과 재기동, supervisor 교체 검사도 다시 통과했다.
+
+별도 실험에서는 같은 소스를 버전만 달리해 빌드한 0.10.37과 0.10.38을 임시 플러그인 경로에 설치했다. PowerShell에서 전환 중 최초 주소와 토큰으로 보낸 상태 요청 222건에 이전 PID가 207건, 새 PID가 15건 응답했다. 새 빌드의 CLI 상태 조회와 종료도 성공했다.
+
+이 결과는 양쪽 빌드가 모두 중계 프로토콜을 지원하는 경우에 해당한다. 중계 프로세스만 죽는 경우와 실제 업그레이드 실패 시의 전체 복구, 장기 실행 중인 provider 작업의 인계는 추가 검증이 필요하다. supervisor 무응답, 파이프 생성부터 DACL 적용까지의 경쟁, 릴리스 번들과 실제 플러그인 진입점 검증도 남아 있다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
