@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type Server as NetServer, type Socket } from 'node:net';
 
 import { truncate } from '../infra/text.js';
+import { secureWindowsProviderPipe } from '../infra/windows-coordinator-pipe.js';
 import type { ControlHolderAuthority, ControlHolderIdentity } from './holder-lifecycle.js';
 import {
   ProxyControlProtocolError,
@@ -838,6 +839,13 @@ export function createControlEndpoint(options: ControlEndpointOptions): ControlE
           );
         };
         const onListening = (): void => {
+          try {
+            if (process.platform === 'win32') secureWindowsProviderPipe(socketPath);
+          } catch (error) {
+            created.close();
+            onError(error instanceof Error ? error : new Error('Cannot protect the provider pipe.'));
+            return;
+          }
           created.off('error', onError);
           resolve();
         };

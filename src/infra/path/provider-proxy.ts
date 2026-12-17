@@ -2,6 +2,7 @@ import { join } from 'node:path';
 
 import type { BuildFlavor } from '../build-flavor.js';
 import { hashToken } from '../hash.js';
+import { windowsProviderPipe } from '../windows-coordinator-pipe.js';
 import {
   ensurePrivateSocketDir,
   SocketDirectoryError,
@@ -140,9 +141,11 @@ function providerEndpoint(
   env: ProviderProxyEndpointEnvironment,
 ): string {
   const identityHash = providerPathIdentityHash(kind, identity, instanceId);
+  const runDir = generationRunDir(identity.flavor, { baseDir: env.baseDir });
+  if (env.platform === 'win32') return windowsProviderPipe(runDir, identityHash);
   const filename = `provider-${identityHash}.sock`;
   const limit = socketPathByteLimit(env.platform);
-  const candidate = join(generationRunDir(identity.flavor, { baseDir: env.baseDir }), filename);
+  const candidate = join(runDir, filename);
   if (Buffer.byteLength(candidate, 'utf8') < limit) return candidate;
 
   const fallbackDirectory = socketFallbackDir(generationRoot({ baseDir: env.baseDir }));

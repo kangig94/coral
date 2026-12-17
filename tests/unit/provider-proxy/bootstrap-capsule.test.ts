@@ -76,6 +76,14 @@ afterEach(() => {
 });
 
 describe('provider bootstrap capsules', () => {
+  it('refuses a failed owner/access check even when a file has been created exclusively', () => {
+    const storage = { ...env.storage, hasPrivateFileAccessSync: () => false };
+    expect(() => createProviderBootstrapCapsule(capsulePath, capsule, { ...env, storage })).toThrowError(
+      expect.objectContaining({ code: 'bootstrap_capsule_not_private' }),
+    );
+    expect(() => statSync(capsulePath)).toThrowError(expect.objectContaining({ code: 'ENOENT' }));
+  });
+
   it('atomically excludes a second consumer interleaved immediately after the claim', () => {
     createProviderBootstrapCapsule(capsulePath, capsule, env);
     let secondFailure: unknown;

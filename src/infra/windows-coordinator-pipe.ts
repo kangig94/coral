@@ -25,6 +25,12 @@ function currentUserSid(): string {
 }
 
 const prefix = '\\\\.\\pipe\\coral-coordinator-';
+const providerPrefix = '\\\\.\\pipe\\coral-provider-';
+
+export function windowsProviderPipe(runDir: string, identityHash: string): string {
+  const root = win32.resolve(runDir).replace(/\\+$/u, '').toLowerCase();
+  return providerPrefix + sha256Hex(JSON.stringify([currentUserSid(), root, identityHash]));
+}
 
 export function windowsCoordinatorPipe(runDir: string, flavor: BuildFlavor): string {
   const root = win32.resolve(runDir).replace(/\\+$/u, '').toLowerCase();
@@ -61,6 +67,16 @@ try {
 
 export function secureWindowsCoordinatorPipe(path: string): void {
   if (!isWindowsCoordinatorPipe(path)) throw new Error('Invalid Windows coordinator pipe name');
+  protectWindowsPipe(path);
+}
+
+export function secureWindowsProviderPipe(path: string): void {
+  if (!path.startsWith(providerPrefix) || !/^[a-f0-9]{64}$/u.test(path.slice(providerPrefix.length)))
+    throw new Error('Invalid Windows provider pipe name');
+  protectWindowsPipe(path);
+}
+
+function protectWindowsPipe(path: string): void {
   execFileSync(
     systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', protectPipe],
