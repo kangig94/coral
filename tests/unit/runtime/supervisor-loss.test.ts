@@ -35,7 +35,10 @@ vi.mock('#src/infra/coordinator-log.js', () => ({
 vi.mock('#src/infra/installed-build-root.js', () => ({ validatedRunningBuildRoot: vi.fn(() => '/fixture') }));
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof fsModule>();
-  return { ...original, existsSync: (path: string) => path.startsWith('/fixture') || original.existsSync(path) };
+  return {
+    ...original,
+    existsSync: (path: string) => path === join('/fixture', 'bridge', 'coral-sentinel.cjs') || original.existsSync(path),
+  };
 });
 vi.mock('#src/infra/node-process.js', async (importOriginal) => ({
   ...(await importOriginal<typeof nodeProcessModule>()),
