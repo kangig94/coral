@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const placement = vi.hoisted(() => ({
   order: [] as string[],
@@ -49,7 +49,15 @@ vi.mock('#src/infra/node-process.js', async (original) => ({
   observeProcessLiveness: () => 'alive',
 }));
 
+// These cases simulate Linux cgroup entry and its publication protocol.
+// The real Windows launch gate is exercised by windows-wrapper.test.ts.
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+beforeEach(() => {
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+});
+
 afterEach(() => {
+  Object.defineProperty(process, 'platform', platform);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.resetModules();
