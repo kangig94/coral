@@ -310,7 +310,20 @@ PowerShell에서 PTY가 없는 플러그인 두 개와 실제 Claude Code 2.1.35
 
 실패 진단 중 [supervisor 기록 조회](../../tests/support/supervisor-evidence.ts)가 Windows에서 존재하지 않는 `/proc/locks`를 열어 원래 오류를 가리던 문제도 수정했다. Linux에서만 해당 잠금 표를 조회한다. Windows에서는 시작 기록과 인계 상태를 표시하고 잠금 보유자는 미확인으로 남긴다.
 
-기존 coordinator의 강제 종료, 실제 Claude에 인계 후 추가 입력을 보내는 경우, PTY를 설치한 환경의 TUI, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증이 필요하다.
+### 12단계 — Claude 작업 인계 도중 기존 coordinator 강제 종료
+
+[Windows 인계 테스트](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)에 기존 coordinator가 종료되는 두 경우를 추가했다. PowerShell에서 실제 Coral 프로세스와 로컬 Claude print 테스트 프로그램으로 확인했다.
+
+| 기존 coordinator의 강제 종료 시점 | 관측 결과 |
+| --- | --- |
+| 새 coordinator가 저장소를 열고 서비스 시작 기록을 쓰기 직전 | 기존 프로세스가 사라진 뒤 첫 번째 새 coordinator가 같은 시도 ID로 인계를 완료했다. |
+| 새 coordinator의 서비스 시작을 확인하고 기존 coordinator가 권한을 반납하는 단계 | 기존 coordinator의 정상 종료 절차가 중단돼도 새 coordinator가 계속 요청을 처리했다. |
+
+첫 번째 검사에서는 [테스트용 백엔드](../../tests/fixtures/succession-interposition.ts)가 첫 시도에서만 새 coordinator를 멈추고 PID를 파일에 기록한다. 인계 상태가 `attempting`이고 해당 PID가 인계 대상이며 완료 기록이 없는지 확인한다. 기존 coordinator의 PID와 생성 시각을 대조한 뒤 강제 종료하고 종료를 확인한 다음 새 coordinator를 진행시킨다. 최종 접속 정보의 PID가 멈춰 뒀던 프로세스와 같아야 통과한다. 두 번째 검사는 `incumbent-release`에 진입한 기존 coordinator가 스스로 강제 종료하도록 했다.
+
+두 경우 모두 인계 전부터 대기한 CLI가 복구 후의 읽음 알림과 완료 결과를 받았다. 같은 Claude 자식 프로세스와 세션이 `jobs send`로 보낸 추가 입력을 처리했고 실행 기록은 한 건이었다. 별도 실험에서 기존 coordinator가 종료된 뒤 첫 번째 새 coordinator도 기한 내에 서비스를 시작하지 못하자 이전 빌드가 다시 기동했다. 새 시도 ID로 인계를 마친 뒤에도 같은 작업을 완료했다. 이 기한 만료 실험은 자동 검사 두 건에 포함되지 않는다.
+
+실제 Claude에 인계 후 추가 입력을 보내는 경우, PTY를 설치한 환경의 TUI, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
