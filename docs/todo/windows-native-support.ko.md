@@ -428,6 +428,32 @@ Windows x64, Node 26.10.0에서 같은 부모가 PTY를 반복 실행한 뒤 부
 
 [회귀 검사](../../tests/fixtures/windows-claude-pty.mjs)는 실제 PTY에서 실행 파일 탐색 실패, 비정상 종료 코드 전달, 입력과 출력, 반복 중단 요청을 검사한다. 예열 후 자연 종료와 중단을 섞어 Node 리소스와 Windows 핸들 수를 비교한다. 별도 실험에서는 부모를 먼저 종료한 뒤 전용 프로세스와 PTY 자식의 종료를 확인했다. 실제 Claude Code로 21단계의 취소 및 재개 검사도 통과했다.
 
+### 23단계 — PowerShell에서 플러그인 훅 실행
+
+[Claude](../../clients/hooks/claude.json) 26개, [Codex](../../clients/hooks/codex.json) 20개, [Copilot](../../clients/hooks/copilot.json) 16개 명령에서 POSIX `test -d`와 셸 변수 치환을 제거했다. Node가 호스트의 환경 변수에서 플러그인 루트를 읽고 그 안의 스크립트를 실행한다. 설치 경로가 사라졌으면 조용히 끝난다.
+
+[명령 검사](../../tests/unit/hooks/manifest-commands.test.ts)는 세 설정의 모든 항목에서 대상 파일과 인자를 검사한다. 각 호스트의 대표 명령은 PowerShell 7.7.1과 Windows PowerShell 5.1에서 한글, 공백, 따옴표, 달러 기호가 있는 경로로 실행했다. 실제 Claude Code 2.1.351도 임시 플러그인의 `SessionStart`를 호출했다. 이 확인에서는 모델 호출을 차단했다. 실제 Codex와 Copilot에서 세션 전체를 검증하는 작업은 남아 있다.
+
+### 24단계 — 종료 시 미확인 작업 검사
+
+[Stop 훅](../../clients/hooks/session-job-guard.mjs)은 활성 플러그인의 확장자 없는 `bridge/coral-cli`를 현재 Node 실행 파일로 시작하고 운영체제의 PATH 구분자를 사용한다. Windows에서 세션 상태는 사용자 임시 디렉터리에 기록한다. PowerShell에서 Codex 설정의 실제 명령과 테스트용 CLI를 연결해 소유자와 조회 인자, 활성 플러그인의 우선순위, 같은 실행에 대해 최초 한 번만 종료를 차단하는 동작을 확인했다.
+
+### 25단계 — 세션 시작 시 프로젝트 제외 설정 갱신
+
+[프로젝트 설정 갱신 프로세스](../../clients/hooks/project-ignore-owner.mjs)는 Windows에서 검증한 잠금 파일에 SQLite 배타 트랜잭션을 열고 같은 프로세스에서 갱신을 수행한다. 기존 시간 제한과 Git 문맥 재검사를 유지한다. 다른 프로세스가 소유 중이면 종료 코드 75, 잠금 파일이 심볼릭 링크면 69를 반환한다. 기존 POSIX 경로는 계속 `flock`을 사용한다.
+
+Windows에서 디렉터리 동기화는 4단계와 같이 쓰기 권한이 있는 핸들을 사용한다. 동일한 디렉터리에서 `O_RDONLY`는 `fsync`가 `EPERM`으로 실패하고 `O_RDWR`는 성공했다. 새 저장소에서 `.git/info/exclude`와 `.claude/coral`이 첫 실행에 모두 `synced`로 기록됐다. 두 PowerShell 버전에서 실제 Claude 설정의 `SessionStart` 명령과 훅 파일을 임시 플러그인에 넣고 응답, 제외 규칙, 디렉터리 심볼릭 링크를 확인했다. 이 검사는 링크 생성 권한이 있는 환경에서 실행했다.
+
+### 26단계 — Windows에서 Bash 도구 사용 및 훅 전체 회귀 검사
+
+[Bash 명령 재작성](../../clients/hooks/bash-rewrite.mjs)은 Git Bash에서 드라이브 문자의 콜론이 PATH를 나누지 않도록 MSYS 경로를 사용한다. 실제 Git Bash에서 `command -v coral-cli`가 활성 플러그인을 가리키고, 백그라운드 명령의 시작과 종료 코드 17이 Node 훅과 같은 디렉터리에 기록되는 것을 확인했다. 이 경로는 호스트에서 Bash 도구를 사용할 때만 적용된다.
+
+[Windows CI](../../.github/workflows/ci.yml)에 아래 검사를 추가했다. 로컬에서 19개 파일 중 473건이 통과했고 `flock`이 설치돼야 실행되는 기존 검사 1건은 건너뛰었다. `equip`의 Linux 마운트 모의 검사는 Windows 경로로도 동작한다. 실제 Windows 드라이브 판정과 실행 파일 설치 검증은 남아 있다.
+
+```powershell
+npm exec -- vitest run --config vitest/default.ts tests/unit/hooks/ --maxWorkers=4
+```
+
 ## 변경 전 재현 결과 (285b8b96)
 
 원본 작업 트리와 사용자 상태를 보호하기 위해 임시 복제본을 사용했다. CLI 실험은 USERPROFILE, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR을 임시 경로로 분리했다.
@@ -509,8 +535,8 @@ npm.cmd run test:store-reset:integration
 
 ## 6. 플러그인과 사용자가 보는 동작
 
-- [Claude](../../clients/hooks/claude.json), [Codex](../../clients/hooks/codex.json), [Copilot](../../clients/hooks/copilot.json)의 훅 설정에서 POSIX test -d가 각각 26, 20, 16곳에 있다. 호스트가 실제 사용하는 셸과 변수 치환을 확인하고 공통 로직을 Node에 둔다. [세션 종료 검사](../../clients/hooks/session-job-guard.mjs#L26)는 확장자 없는 파일 직접 실행과 콜론 PATH 결합을 수정한다. [세션 시작](../../clients/hooks/session-start.mjs#L55)의 Node 직접 실행을 참고한다.
-- [Bash 명령 재작성](../../clients/hooks/bash-rewrite.mjs#L19), [작업 대기 인식](../../clients/hooks/lib/coral-invocation.mjs#L68), [백그라운드 추적](../../clients/hooks/lib/live-work-registry.mjs#L178), [프로젝트 제외 설정](../../clients/hooks/project-ignore-owner.mjs#L93)은 export, GNU timeout, flock, /bin/sh에 의존한다. PowerShell에서도 플러그인 우선순위, CORAL_OWNER, 대기 커서, Stop 차단, 중복 실행 방지와 종료 코드를 보존한다. 기존 Bash 사용자도 회귀 검증한다.
+- 23~26단계에서 훅 실행, 세션 시작·종료, Git Bash 명령을 확인했다. 실제 세 호스트에서 설치와 업데이트 후에도 같은 훅이 호출되는지 확인한다.
+- PowerShell 도구 자체의 `PreToolUse` 입력과 승인 규칙을 확인한다. 활성 플러그인 우선순위, `CORAL_OWNER`, [작업 대기 인식](../../clients/hooks/lib/coral-invocation.mjs), [백그라운드 추적](../../clients/hooks/lib/live-work-registry.mjs), 종료 코드를 검증한다. Bash 전용 파서의 자동 승인 판단을 PowerShell 명령에 적용하지 않는다.
 - [equip 설치](../../src/expansion/install-only.ts#L15)와 [탐색](../../clients/hooks/lib/equip-tools.mjs#L47)은 Windows용 실행 파일·설치 방식과 로컬 디스크 판정이 필요하다. [현재 마운트 판정](../../clients/hooks/lib/path-executable.mjs#L31)은 Linux 이외에서 빈 목록이다. KB는 한글 검색, 가져오기, Git 동기화·충돌 복구, 사용자 지정 vault까지 검증한다. Kiwi WASM 초기화 성공만으로 KB 전체를 판정할 수 없다.
 - [작업 경로](../../src/runtime/canonical-work-dir.ts#L8)와 프로필은 드라이브 변경, UNC, junction, 대소문자, 긴 경로, 한글·공백을 시험한다. 테스트의 /repo 리터럴 실패와 실제 제품 결함을 구별한다. [호스트 자원 압력 관측](../../src/infra/host-pressure.ts#L158)도 Windows에서는 현재 관측 불가이므로 부하 상황에서의 동시 실행 제어를 비교한다.
 
