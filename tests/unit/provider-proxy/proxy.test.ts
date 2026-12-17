@@ -4,6 +4,13 @@ import { attachContinuityCommit } from '#src/providers/internal/continuity-commi
 import { createDeferred } from '#tools/testing/deferred.js';
 import { flushMicrotasks, VirtualTime } from '#tools/simulation/core/virtual-time.js';
 import type * as MockedNodeNetModule from 'node:net';
+import type * as WindowsPipes from '#src/infra/windows-coordinator-pipe.js';
+// The in-memory net server below never creates an OS pipe with an ACL.
+vi.mock('#src/infra/windows-coordinator-pipe.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof WindowsPipes>()),
+  secureWindowsProviderPipe: vi.fn(),
+}));
+
 vi.mock('node:net', async (importOriginal) => {
   const actual = await importOriginal<typeof MockedNodeNetModule>();
   const { EventEmitter } = await import('node:events');
@@ -45,9 +52,9 @@ vi.mock('node:net', async (importOriginal) => {
           listeners.set(path, accept);
           queueMicrotask(() => server.emit('listening'));
         },
-        close: (done: () => void) => {
+        close: (done?: () => void) => {
           listeners.delete(path);
-          done();
+          done?.();
         },
       });
     },
