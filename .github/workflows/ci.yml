@@ -42,6 +42,7 @@ jobs:
       - run: node scripts/check-windows-backend.mjs --supervisor-loss
       - run: npm run test:capacity
       - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
+      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/windows-succession.test.ts
       - name: Check test runner, native paths and simulated jobs on Windows
         run: >-
           npm exec -- vitest run --config vitest/default.ts
@@ -54,6 +55,7 @@ jobs:
           tests/unit/infra/child-env.test.ts
           tests/unit/infra/coordinator-launch.test.ts
           tests/unit/coordinator/discovery.test.ts
+          tests/unit/coordinator/succession/attempt-child.test.ts
           tests/unit/store/active-store-selection.test.ts
           tests/unit/infra/windows-process-incarnation.test.ts
           tests/unit/infra/inherited-startup.test.ts

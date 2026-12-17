@@ -349,7 +349,7 @@ export function createPluginFixture(
   symlinkSync(
     join(process.cwd(), 'node_modules', 'better-sqlite3'),
     join(root, 'node_modules', 'better-sqlite3'),
-    'dir',
+    process.platform === 'win32' ? 'junction' : 'dir',
   );
 
   return {

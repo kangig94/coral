@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createConnection, createServer, type Server } from 'node:net';
+import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import { listenForWindowsRetirement, signalWindowsCoordinator } from '#src/infra
 import { coordinatorPaths } from '#src/infra/path/coordinator.js';
 import { windowsCoordinatorPipe } from '#src/infra/windows-coordinator-pipe.js';
 import { bindPublishedSocket, bindSocket } from '#src/transport/ipc/server.js';
+import { startWindowsRelay, joinWindowsRelay, acceptRelayConnections } from '#src/transport/ipc/windows-relay.js';
 
 function close(server: Server): Promise<void> {
   if (!server.listening) return Promise.resolve();
@@ -17,6 +18,81 @@ function close(server: Server): Promise<void> {
 }
 
 describe.runIf(process.platform === 'win32')('local Windows named pipe binding', () => {
+  it('does not deliver unauthenticated loopback connections to Coral', async () => {
+    const accept = vi.fn((socket: Socket) => socket.destroy());
+    const server = createServer({ pauseOnConnect: true });
+    acceptRelayConnections(server, randomUUID(), accept);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing private listener');
+      expect(address.address).toBe('127.0.0.1');
+      const client = createConnection(address.port, address.address);
+      client.on('error', () => client.destroy());
+      const closed = new Promise<void>((resolve) => client.once('close', resolve));
+      client.resume();
+      client.write(Buffer.alloc(32));
+      await closed;
+      expect(accept).not.toHaveBeenCalled();
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('switches and rolls back both public names without exposing the private endpoints', async () => {
+    const paths = ['primary', 'legacy'].map((name) =>
+      windowsCoordinatorPipe(join(tmpdir(), randomUUID(), name), 'prod'),
+    );
+    const routes = (owner: string) =>
+      paths.map((path) => ({
+        server: createServer({ pauseOnConnect: true }),
+        path,
+        accept: (socket: Socket) => {
+          socket.on('error', () => socket.destroy());
+          socket.once('data', () => socket.end(owner));
+          socket.resume();
+        },
+      }));
+    const original = routes('original');
+    const next = routes('next');
+    const executable = join(process.cwd(), 'clients/build/coral-backend.cjs');
+    const relay = await startWindowsRelay(original, executable);
+    if ('kind' in relay) throw new Error('Unexpected existing relay');
+    const check = async (owner: string) => {
+      for (const path of paths) {
+        const socket = createConnection(path);
+        try {
+          const response = once(socket, 'data');
+          socket.write('test');
+          expect((await response)[0].toString()).toBe(owner);
+        } finally {
+          socket.destroy();
+        }
+      }
+    };
+    try {
+      await expect(joinWindowsRelay({ ...relay.ticket, secret: '0'.repeat(64) }, [])).rejects.toThrow();
+      const successor = await startWindowsRelay(next, executable, relay.ticket);
+      if ('kind' in successor) throw new Error('Unexpected existing relay');
+      try {
+        await check('original');
+        successor.activate();
+        await check('next');
+        relay.activate();
+        await check('original');
+        successor.activate();
+        relay.close();
+        await check('next');
+      } finally {
+        successor.close();
+      }
+    } finally {
+      relay.close();
+      await Promise.all([...original, ...next].map((route) => close(route.server)));
+    }
+  });
+
   it('queues a graceful request only for the named admission and delivers it once', async () => {
     const id = randomUUID();
     const incarnation = probeProcessIncarnation(process.pid);

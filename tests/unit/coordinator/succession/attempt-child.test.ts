@@ -264,7 +264,11 @@ describe('succession attempt child channel', () => {
 it('contains failed sends and disconnects under default Node rejection behavior, preserving early acknowledgments', async () => {
   const root = mkdtempSync(join(tmpdir(), 'coral-listener-transfer-'));
   try {
-    symlinkSync(join(process.cwd(), 'node_modules'), join(root, 'node_modules'));
+    symlinkSync(
+      join(process.cwd(), 'node_modules'),
+      join(root, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     const bundle = join(root, 'attempt.mjs');
     await build({
       entryPoints: ['src/coordinator/succession/attempt-child.ts'],
