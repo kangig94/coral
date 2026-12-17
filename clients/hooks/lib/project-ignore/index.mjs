@@ -195,25 +195,29 @@ function readGitPath(projectDir, args, probeDeadlineNs) {
   return output.slice(0, -1);
 }
 
+// Git for Windows expands DOS 8.3 components (including RUNNER~1 in TEMP).
+// Compare the same on-disk names before deriving the repository-relative path.
+const projectRealpath = process.platform === 'win32' ? realpathSync.native : realpathSync;
+
 function resolveCommonGitDirectory(gitDir) {
   try {
     const content = readFileSync(join(gitDir, 'commondir'), 'utf-8');
     const value = content.endsWith('\n') ? content.slice(0, -1) : content;
     if (!value || value.includes('\n') || value.includes('\0')) return null;
-    return realpathSync(resolve(gitDir, value));
+    return projectRealpath(resolve(gitDir, value));
   } catch (error) {
     return isMissing(error) ? gitDir : null;
   }
 }
 
 function resolveGitDirectoryIdentity(projectDir, probeDeadlineNs) {
-  return realpathSync(readGitPath(projectDir, ['rev-parse', '--absolute-git-dir'], probeDeadlineNs));
+  return projectRealpath(readGitPath(projectDir, ['rev-parse', '--absolute-git-dir'], probeDeadlineNs));
 }
 
 function findGitContext(projectDir, probeDeadlineNs) {
   try {
     const gitDir = resolveGitDirectoryIdentity(projectDir, probeDeadlineNs);
-    const gitRoot = realpathSync(
+    const gitRoot = projectRealpath(
       readGitPath(projectDir, ['rev-parse', '--show-toplevel'], probeDeadlineNs),
     );
     const commonGitDir = resolveCommonGitDirectory(gitDir);
@@ -237,7 +241,7 @@ function findGitContext(projectDir, probeDeadlineNs) {
 export function resolveProjectContext(projectDir, probeDeadlineNs = gitContextProbeDeadline()) {
   let realProjectDir;
   try {
-    realProjectDir = realpathSync(projectDir);
+    realProjectDir = projectRealpath(projectDir);
   } catch {
     return null;
   }
