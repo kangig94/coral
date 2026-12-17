@@ -71,6 +71,10 @@ export function successionInterpositionFromEnvironment(env: NodeJS.ProcessEnv = 
         await holdSharedOpener(env.CORAL_TEST_RETIREMENT_OPENER_LOCK, delayMs('CORAL_TEST_RETIREMENT_OPENER_HOLD_MS'));
       }
       if (point === 'successor-before-serving') {
+        const pause = env.CORAL_TEST_SUCCESSION_PAUSE_ONCE;
+        if (!recovery && pause && claimOnce(pause)) {
+          while (!existsSync(pause + '.release')) await sleep(10);
+        }
         if (!recovery && env.CORAL_TEST_SUCCESSION_SERVING_GATE !== undefined) {
           const gate = env.CORAL_TEST_SUCCESSION_SERVING_GATE;
           writeFileSync(gate, String(process.pid));

@@ -339,9 +339,13 @@ async function upgradeTo(
   incumbentPid: number,
 ): Promise<Readonly<{ newerFixture: PluginFixture; acceptedOwners: readonly string[] }>> {
   const crashMarker = world.env.CORAL_TEST_SUCCESSION_KILL_ONCE;
+  const pauseMarker = world.env.CORAL_TEST_SUCCESSION_PAUSE_ONCE;
+  const incumbent = pauseMarker ? await observedIncarnation(incumbentPid) : null;
   const newerFixture = createPluginFixture(roots, {
     flavor: 'prod',
-    ...(process.platform !== 'win32' || crashMarker ? { backend: 'succession-interposition' as const } : {}),
+    ...(process.platform !== 'win32' || crashMarker || pauseMarker
+      ? { backend: 'succession-interposition' as const }
+      : {}),
     accepts: 'bundled',
   });
   const contender = spawnCoordinator({
@@ -354,6 +358,28 @@ async function upgradeTo(
   coordinators.push(contender);
   const runDir = coordinatorFilesForHome(world.home, 'prod').runDir;
   try {
+    if (pauseMarker) {
+      // The contender can wait for the handoff. Interrupt the incumbent before
+      // waiting for contender exit, while the first successor is still parked.
+      await waitForCondition(() => existsSync(pauseMarker) && Number(readFileSync(pauseMarker, 'utf8')) > 0, 30_000);
+      try {
+        if (!incumbent || probeProcessIncarnation(incumbentPid) !== incumbent) {
+          throw new Error('Incumbent changed before crash.');
+        }
+        expect(readDiscoveryRecordForHome(world.home, 'prod')?.pid).toBe(incumbentPid);
+        expect(readUpgradeIntent(runDir)).toMatchObject({
+          kind: 'readable',
+          intent: {
+            disposition: 'attempting',
+            attemptChild: { pid: Number(readFileSync(pauseMarker, 'utf8')) },
+            completionReceipt: null,
+          },
+        });
+        await stopRecordedProcesses([{ pid: incumbentPid, incarnation: incumbent }]);
+      } finally {
+        writeFileSync(pauseMarker + '.release', 'resume');
+      }
+    }
     expect(await waitForProcessExit(contender, 30_000), contender.output()).toMatchObject({ code: 0 });
     await waitForCondition(() => {
       const discovery = readDiscoveryRecordForHome(world.home, 'prod');
@@ -409,10 +435,12 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
   }, 30_000);
 }
 
-async function startClaudeHost(version?: string, killAt?: SuccessionInterpositionPoint) {
+async function startClaudeHost(version?: string, killAt?: SuccessionInterpositionPoint | 'incumbent-before-serving') {
   assertBuildArtifactsAvailable();
   const world = createTransferWorld('claude');
-  if (killAt) {
+  if (killAt === 'incumbent-before-serving') {
+    world.env.CORAL_TEST_SUCCESSION_PAUSE_ONCE = join(world.state, 'paused');
+  } else if (killAt) {
     world.env.CORAL_TEST_SUCCESSION_KILL_ONCE = join(world.state, 'killed');
     world.env.CORAL_TEST_SUCCESSION_KILL_AT = killAt;
     world.env.CORAL_FIXTURE_SUCCESSION_LOG = join(world.state, 'succession.jsonl');
@@ -445,7 +473,13 @@ async function startClaudeHost(version?: string, killAt?: SuccessionInterpositio
 describe('real-process provider host transfer', () => {
   it
     .runIf(process.platform === 'win32')
-    .each(['normal', 'successor-before-serving', 'successor-serving-acknowledgment', 'incumbent-release'] as const)(
+    .each([
+      'normal',
+      'successor-before-serving',
+      'successor-serving-acknowledgment',
+      'incumbent-release',
+      'incumbent-before-serving',
+    ] as const)(
     'steers the same running Claude print turn through a successor without relaunching it (%s)',
     async (scenario) => {
       const killAt = scenario === 'normal' ? undefined : scenario;
@@ -468,13 +502,18 @@ describe('real-process provider host transfer', () => {
         serving = newerFixture;
         expect(buildSetIdOf(serving)).not.toBe(buildSetIdOf(fixture));
         expect(acceptedOwners).toEqual(expect.arrayContaining(['provider-proxy-sets', 'provider-operations']));
-        if (killAt) {
+        if (killAt === 'incumbent-before-serving') {
+          expect(readDiscoveryRecordForHome(world.home, 'prod')).toMatchObject({
+            pid: Number(state('paused')),
+            supervision: { purpose: 'succession', buildSetId: buildSetIdOf(serving) },
+          });
+        } else if (killAt) {
           const killed = Number(state('killed'));
           const successor = readDiscoveryRecordForHome(world.home, 'prod');
           if (!successor) throw new Error('No serving coordinator after coordinator crash.');
           expect(successor.pid).not.toBe(killed);
           expect(successor.supervision?.buildSetId).toBe(buildSetIdOf(serving));
-          expect(observeProcessLiveness(killed)).toBe('absent');
+          await waitForCondition(() => observeProcessLiveness(killed) === 'absent', 10_000);
           const events = state('succession.jsonl')
             .trim()
             .split('\n')
