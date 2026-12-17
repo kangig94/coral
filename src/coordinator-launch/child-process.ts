@@ -9,6 +9,7 @@ import { createFailureDomain, inheritedFailureDomainRoot } from '../infra/failur
 import { type StrictBundleManifest } from '../infra/bundle-manifest.js';
 import { updateLaunchStatus } from '../infra/launch-status.js';
 import { incarnationMayAuthorizeSignal, probeProcessIncarnation } from '../infra/node-process.js';
+import { signalWindowsCoordinator } from '../infra/windows-coordinator-retirement.js';
 import { SENTINEL_TIMING } from '../infra/sentinel-timing.js';
 import { validatedExecutable } from './executable.js';
 import { type OwnerHandle } from './ownership.js';
@@ -72,12 +73,17 @@ export function signalInheritedChild(
   signal: 'SIGTERM' | 'SIGKILL',
 ): boolean {
   const child = slot.child;
-  if (child === undefined || !record.supervisionEligible(slot) || !incarnationMayAuthorizeSignal(process.platform))
-    return false;
+  if (child === undefined || !record.supervisionEligible(slot)) return false;
+  if (signal === 'SIGKILL' && !record.terminationGraceElapsed(slot)) return false;
   if (!terminationCommitted(record, owner, slot, child) || probeProcessIncarnation(child.pid) !== child.incarnation)
     return false;
   try {
-    process.kill(child.pid, signal);
+    if (process.platform === 'win32') {
+      if (!signalWindowsCoordinator(slot.id, child, signal)) return false;
+    } else {
+      if (!incarnationMayAuthorizeSignal(process.platform)) return false;
+      process.kill(child.pid, signal);
+    }
     record.recordTerminationDelivery(owner, slot, signal);
     return true;
   } catch {

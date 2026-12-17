@@ -4,7 +4,9 @@ import { once } from 'node:events';
 import { createConnection, createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
+import { listenForWindowsRetirement, signalWindowsCoordinator } from '#src/infra/windows-coordinator-retirement.js';
 import { coordinatorPaths } from '#src/infra/path/coordinator.js';
 import { windowsCoordinatorPipe } from '#src/infra/windows-coordinator-pipe.js';
 import { bindPublishedSocket, bindSocket } from '#src/transport/ipc/server.js';
@@ -15,6 +17,48 @@ function close(server: Server): Promise<void> {
 }
 
 describe.runIf(process.platform === 'win32')('local Windows named pipe binding', () => {
+  it('queues a graceful request only for the named admission and delivers it once', async () => {
+    const id = randomUUID();
+    const incarnation = probeProcessIncarnation(process.pid);
+    if (!incarnation) throw new Error('Missing own incarnation');
+    const self = { pid: process.pid, incarnation };
+    const retire = vi.fn();
+    const server = await listenForWindowsRetirement(id, incarnation, retire);
+    try {
+      expect(signalWindowsCoordinator(randomUUID(), self, 'SIGTERM')).toBe(false);
+      expect(signalWindowsCoordinator(id, self, 'SIGTERM')).toBe(true);
+      await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
+      expect(signalWindowsCoordinator(id, self, 'SIGTERM')).toBe(true);
+    } finally {
+      await close(server);
+    }
+    expect(retire).toHaveBeenCalledOnce();
+    expect(signalWindowsCoordinator(id, self, 'SIGTERM')).toBe(false);
+  });
+
+  it('refuses a reused PID and terminates only the process with the matching FILETIME', async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    const exited = once(child, 'close');
+    try {
+      const pid = child.pid;
+      if (!pid) throw new Error('No test child');
+      const incarnation = probeProcessIncarnation(pid);
+      if (!incarnation) throw new Error('Missing test child incarnation');
+      const wrong = ('win32:' + (BigInt(incarnation.slice(6)) + 1n)) as ProcessIncarnation;
+      const id = randomUUID();
+      expect(signalWindowsCoordinator(id, { pid, incarnation: wrong }, 'SIGKILL')).toBe(false);
+      expect(probeProcessIncarnation(pid)).toBe(incarnation);
+      expect(signalWindowsCoordinator(id, { pid, incarnation }, 'SIGKILL')).toBe(true);
+      await exited;
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
+  });
+
   it('keeps a stable private name per run directory and flavor, independent of temp socket limits', () => {
     const baseDir = join(tmpdir(), '한글 경로', 'long'.repeat(40), randomUUID());
     const { runDir, socketPath, legacySocketPath } = coordinatorPaths('prod', { baseDir });

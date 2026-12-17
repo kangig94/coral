@@ -37,7 +37,8 @@ vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof fsModule>();
   return {
     ...original,
-    existsSync: (path: string) => path === join('/fixture', 'bridge', 'coral-sentinel.cjs') || original.existsSync(path),
+    existsSync: (path: string) =>
+      path === join('/fixture', 'bridge', 'coral-sentinel.cjs') || original.existsSync(path),
   };
 });
 vi.mock('#src/infra/node-process.js', async (importOriginal) => ({

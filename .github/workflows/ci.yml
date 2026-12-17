@@ -56,6 +56,8 @@ jobs:
           tests/unit/coordinator/discovery.test.ts
           tests/unit/store/active-store-selection.test.ts
           tests/unit/infra/windows-process-incarnation.test.ts
+          tests/unit/infra/inherited-startup.test.ts
+          tests/unit/infra/precommit-recovery.test.ts
           tests/unit/infra/upgrade-intent.test.ts
           tests/unit/store/epoch-publication.test.ts
           tests/unit/store/epoch-directory-lock.test.ts

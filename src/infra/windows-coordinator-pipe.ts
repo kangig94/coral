@@ -31,6 +31,10 @@ export function windowsCoordinatorPipe(runDir: string, flavor: BuildFlavor): str
   return prefix + sha256Hex(JSON.stringify([currentUserSid(), root, flavor]));
 }
 
+export function windowsRetirementPipe(launchId: string, pid: number, incarnation: string): string {
+  return prefix + sha256Hex(JSON.stringify([currentUserSid(), 'retire', launchId, pid, incarnation]));
+}
+
 export function isWindowsCoordinatorPipe(path: string): boolean {
   return process.platform === 'win32' && path.startsWith(prefix) && /^[a-f0-9]{64}$/u.test(path.slice(prefix.length));
 }
