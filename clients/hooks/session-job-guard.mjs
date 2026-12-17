@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exitIfChildProcess, exitIfWrongFlavor, readStdin, writeHookOutput } from './lib/hook-utils.mjs';
 import { projectDirFromInput } from './lib/plugin-paths.mjs';
@@ -23,11 +23,13 @@ try {
   const projectDir = projectDirFromInput(input);
 
   const bridgeDir = join(dirname(dirname(fileURLToPath(import.meta.url))), 'bridge');
-  const rows = JSON.parse(execFileSync(join(bridgeDir, 'coral-cli'), ['jobs', 'list', '--mine', '--unwaited', '--json'], {
+  const cli = join(bridgeDir, 'coral-cli');
+  const rows = JSON.parse(execFileSync(process.execPath, [cli, 'jobs', 'list', '--mine', '--unwaited', '--json'], {
     encoding: 'utf8',
     timeout: 2_000,
+    windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
-    env: { ...process.env, CORAL_OWNER: input.session_id, PATH: `${bridgeDir}:${process.env.PATH ?? ''}` },
+    env: { ...process.env, CORAL_OWNER: input.session_id, PATH: [bridgeDir, process.env.PATH].filter(Boolean).join(delimiter) },
   }));
   if (!Array.isArray(rows)) process.exit(0);
   // A wait started during this Stop may not be attached yet, so the query can still report its jobs as unwaited.

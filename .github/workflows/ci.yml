@@ -53,6 +53,7 @@ jobs:
           tests/unit/vitest/test-runner.test.ts
           tests/unit/hooks/manifest-commands.test.ts
           tests/unit/hooks/backend-warm-start.test.ts
+          tests/unit/hooks/session-job-guard.test.ts
           tests/unit/infra/windows-shell.test.ts
           tests/unit/infra/process-containment.test.ts
           tests/unit/providers/execution-plan.test.ts

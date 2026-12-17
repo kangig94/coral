@@ -1,10 +1,69 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanupFixtures, createFixture } from './_helpers.js';
 
 afterEach(cleanupFixtures);
+
+it.runIf(process.platform === 'win32')(
+  'runs the Stop hook and blocks once per unwaited execution from PowerShell',
+  () => {
+    const { root, projectRoot, tmpRoot } = createFixture();
+    const plugin = join(root, '한글 & active');
+    const bridge = join(plugin, 'bridge');
+    const command = commands('codex').find((line) => line.includes('/hooks/session-job-guard.mjs'));
+    if (!command) throw new Error('Missing Stop hook.');
+    mkdirSync(bridge, { recursive: true });
+    mkdirSync(join(plugin, 'hooks', 'lib'), { recursive: true });
+    for (const file of [
+      'session-job-guard.mjs',
+      'lib/hook-utils.mjs',
+      'lib/plugin-paths.mjs',
+      'lib/live-work-registry.mjs',
+    ]) {
+      copyFileSync(join(process.cwd(), 'clients', 'hooks', file), join(plugin, 'hooks', file));
+    }
+    writeFileSync(
+      join(bridge, 'coral-cli'),
+      `
+    const assert = require('node:assert/strict');
+    assert.equal(process.env.CORAL_OWNER, 'session-1');
+    assert.equal(process.env.PATH.split(';')[0], __dirname);
+    assert.deepEqual(process.argv.slice(2), ['jobs', 'list', '--mine', '--unwaited', '--json']);
+    console.log(JSON.stringify([{ jobId: 'running', execution: 1 }]));
+  `,
+    );
+    const run = () => {
+      const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        env: {
+          ...process.env,
+          PLUGIN_ROOT: plugin,
+          CORAL_WORK_ROOT_OVERRIDE: '',
+          CORAL_CHILD: '',
+          CORAL_FLAVOR: 'prod',
+          TMP: tmpRoot,
+          TEMP: tmpRoot,
+          TMPDIR: tmpRoot,
+        },
+        input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'session-1', cwd: projectRoot }),
+        cwd: projectRoot,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 8_000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    expect(JSON.parse(run())).toMatchObject({
+      decision: 'block',
+      reason: expect.stringContaining('coral-cli jobs wait running'),
+    });
+    expect(existsSync(join(tmpRoot, 'coral-work'))).toBe(true);
+    expect(run()).toBe('');
+  },
+  20_000,
+);
 
 function commands(host: string): string[] {
   const manifest = JSON.parse(readFileSync(join(process.cwd(), 'clients', 'hooks', host + '.json'), 'utf8')) as {
