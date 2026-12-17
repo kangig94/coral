@@ -8,17 +8,32 @@ const privateAccess = `
 $ErrorActionPreference = 'Stop'
 $path = $env:CORAL_ACL_PATH
 $directory = $env:CORAL_ACL_DIRECTORY -eq '1'
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User
 $type = [Security.Principal.SecurityIdentifier]
 $item = if ($directory) { [IO.DirectoryInfo]::new($path) } else { [IO.FileInfo]::new($path) }
 if (!$item.Exists -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid private path' }
 $acl = $item.GetAccessControl()
-if ($acl.GetOwner($type) -ne $sid) { throw 'Private path is owned by a different user' }
+$owner = $acl.GetOwner($type)
+# Elevated tokens may assign Administrators as the owner of new objects.
+# Pin directories to the user. A file created under such a directory inherits
+# its user-only DACL, but its owner still comes from the creator's token.
+$normalize = $owner -ne $sid
+if ($normalize -and ($owner -ne $identity.Owner -or
+    !$owner.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid))) {
+  throw 'Private path is owned by a different user'
+}
 function Test-PrivateAccess {
-  if ($acl.GetOwner($type) -ne $sid) { return $false }
+  $inherited = $acl.GetOwner($type) -ne $sid
+  if ($inherited) {
+    if (!$normalize -or $directory -or $env:CORAL_ACL_SET -eq '1' -or $acl.AreAccessRulesProtected) { return $false }
+    $parent = $item.Directory.GetAccessControl()
+    if ($parent.GetOwner($type) -ne $sid -or !$parent.AreAccessRulesProtected) { return $false }
+  }
   if ($directory -and !$acl.AreAccessRulesProtected) { return $false }
   $allowed = $false
   foreach ($rule in $acl.GetAccessRules($true, $true, $type)) {
+    if ($inherited -and !$rule.IsInherited) { return $false }
     if ($rule.IdentityReference -ne $sid -or $rule.AccessControlType -ne 'Allow') { return $false }
     if ($rule.PropagationFlags -ne 'None') { return $false }
     if ($directory -and [int]$rule.InheritanceFlags -ne 3) { return $false }
@@ -30,6 +45,7 @@ if ($env:CORAL_ACL_SET -eq '1' -and !(Test-PrivateAccess)) {
   $flags = if ($directory) { 'OICI' } else { '' }
   $descriptor = 'D:P(A;' + $flags + ';FA;;;' + $sid.Value + ')'
   $acl.SetSecurityDescriptorSddlForm($descriptor, 'Access')
+  if ($normalize) { $acl.SetOwner($sid) }
   $item.SetAccessControl($acl)
   $acl = $item.GetAccessControl()
 }

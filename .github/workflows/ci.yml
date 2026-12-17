@@ -40,7 +40,11 @@ jobs:
       - run: npm run typecheck:tests
       - run: npm run build
       - run: npm run verify:store-reset-build
-      - run: node scripts/check-windows-backend.mjs
+      - name: Check concurrent startup and restart on Windows
+        run: |
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          Write-Host "Default token owner is user: $($identity.Owner -eq $identity.User)"
+          node scripts/check-windows-backend.mjs
       - run: node scripts/check-windows-backend.mjs --supervisor-loss
       - run: node scripts/check-windows-backend.mjs --relay-loss
       - run: npm run test:capacity

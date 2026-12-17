@@ -49,17 +49,27 @@ export function isWindowsCoordinatorPipe(path: string): boolean {
 // to all instances of this name, including subsequent accepts by libuv.
 const protectPipe = `
 $ErrorActionPreference = 'Stop'
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User
+$adminOwner = $identity.Owner.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid)
 $rights = [IO.Pipes.PipeAccessRights]'ReadWrite,ReadPermissions,ChangePermissions'
+if ($adminOwner) { $rights = $rights -bor [IO.Pipes.PipeAccessRights]::TakeOwnership }
 $p = [IO.Pipes.NamedPipeClientStream]::new('.', $env:CORAL_PIPE_NAME, $rights,
   [IO.Pipes.PipeOptions]::None, [Security.Principal.TokenImpersonationLevel]::Identification, [IO.HandleInheritability]::None)
 try {
   $p.Connect(1000)
   $acl = $p.GetAccessControl()
-  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) { throw 'Wrong pipe owner' }
+  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+  if ($owner -ne $sid) {
+    # An elevated token can default newly created objects to Administrators.
+    if (!$adminOwner -or $owner -ne $identity.Owner) { throw 'Wrong pipe owner' }
+    $acl.SetOwner($sid)
+  }
   $acl.SetSecurityDescriptorSddlForm('D:P(D;;FA;;;NU)(A;;FA;;;' + $sid.Value + ')', 'Access')
   $p.SetAccessControl($acl)
-  if ($p.GetAccessControl().GetSecurityDescriptorSddlForm('Access') -ne $acl.GetSecurityDescriptorSddlForm('Access')) {
+  $actual = $p.GetAccessControl()
+  if ($actual.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) { throw 'Wrong pipe owner' }
+  if ($actual.GetSecurityDescriptorSddlForm('Access') -ne $acl.GetSecurityDescriptorSddlForm('Access')) {
     throw 'Cannot verify coordinator pipe access'
   }
 } finally { $p.Dispose() }

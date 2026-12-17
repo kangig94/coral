@@ -1,4 +1,5 @@
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type * as NodeOs from 'node:os';
 import { dirname, join } from 'node:path';
@@ -53,6 +54,29 @@ function makeDiscoveryRuntime(flavor: 'prod' | 'dev'): DiscoveryWriterRuntime {
 }
 
 describe('coordinator discovery', () => {
+  it.runIf(process.platform === 'win32')('refuses a private file once another principal has read access', () => {
+    const directory = makeHome();
+    const runtime = makeDiscoveryRuntime('prod');
+    runtime.storage.setPrivateModeSync?.(directory, 0o700);
+    const path = join(directory, 'private.txt');
+    writeFileSync(path, 'test');
+    expect(hasWindowsPrivateFileAccess(path)).toBe(true);
+    const grant = `
+      $ErrorActionPreference = 'Stop'
+      $item = [IO.FileInfo]::new($env:CORAL_TEST_FILE)
+      $acl = $item.GetAccessControl()
+      $group = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($group,'Read','Allow'))
+      $item.SetAccessControl($acl)
+    `;
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', grant], {
+      env: { ...process.env, CORAL_TEST_FILE: path },
+      windowsHide: true,
+      timeout: 5000,
+    });
+    expect(hasWindowsPrivateFileAccess(path)).toBe(false);
+  });
+
   it('round-trips a discovery record through read/write', async () => {
     makeHome();
     const { readDiscoveryRecordDisposition, writeDiscoveryRecord } = await importDiscovery();

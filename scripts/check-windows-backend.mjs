@@ -278,6 +278,19 @@ try {
   else if (testLoss)
     console.log('Verified supervisor replacement after process loss and IPC disconnect without a coordinator restart.');
   if (testRelay) console.log('Verified relay replacement without restarting the coordinator or supervisor.');
+} catch (error) {
+  // Surface the coordinator's own failure when the CLI only sees recovery.
+  // Never print discovery records, credentials or the complete diagnostic.
+  const diagnostic = join(home, '.coral', 'gen2', 'run', 'startup-diagnostic.json');
+  if (existsSync(diagnostic)) {
+    try {
+      const { phase, error: cause } = JSON.parse(readFileSync(diagnostic, 'utf8'));
+      console.error('Coordinator startup diagnostic', phase, cause?.code, cause?.message);
+    } catch {
+      console.error('Unreadable coordinator startup diagnostic');
+    }
+  }
+  throw error;
 } finally {
   if (existsSync(record)) {
     const info = JSON.parse(readFileSync(record, 'utf8'));
