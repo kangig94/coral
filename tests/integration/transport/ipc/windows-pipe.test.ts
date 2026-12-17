@@ -341,7 +341,17 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
           $stream.Connect(1000)
           $acl = $stream.GetAccessControl()
           if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) { throw 'Wrong owner' }
-          if ($acl.GetSecurityDescriptorSddlForm('Access') -ne ('D:P(D;;FA;;;NU)(A;;FA;;;' + $sid.Value + ')')) {
+          # Windows can render a well-known SID as a short SDDL alias. Compare
+          # the protected flag and both ordered ACEs, including masks and SIDs.
+          $actual = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+          $expected = [Security.AccessControl.RawSecurityDescriptor]::new('D:P(D;;FA;;;NU)(A;;FA;;;' + $sid.Value + ')')
+          function Get-AclBytes($dacl) {
+            $bytes = [byte[]]::new($dacl.BinaryLength)
+            $dacl.GetBinaryForm($bytes, 0)
+            [Convert]::ToBase64String($bytes)
+          }
+          if (!$acl.AreAccessRulesProtected -or
+              (Get-AclBytes $actual.DiscretionaryAcl) -cne (Get-AclBytes $expected.DiscretionaryAcl)) {
             throw 'Wrong pipe access'
           }
         } finally { $stream.Dispose() }
