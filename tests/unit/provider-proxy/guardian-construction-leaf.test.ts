@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { FailureDomainObservation } from '#src/infra/failure-domain.js';
 import type { ChildProcessLike } from '#src/infra/port-types.js';
+import * as windowsJobs from '#src/infra/windows-provider-job.js';
 import { controlExchangeForTest } from '#src/provider-proxy/control-client.js';
 import { GUARDIAN_CONSTRUCTION_CONTAINMENT_SETTLED_EXIT_CODE } from '#src/provider-proxy/protocol.js';
 import {
@@ -161,6 +162,35 @@ it.each([
   expect(failure.hold.pending.length).toBeGreaterThan(0);
   observation = { kind: 'missing' };
   expect((await failure.hold.retry()).kind).toBe('holding');
+});
+
+it('retains the bound Windows job through failed arming until the job and proxy are empty', async () => {
+  const runtime = new SimulationRuntime();
+  vi.spyOn(runtime.env, 'platform').mockReturnValue('win32');
+  vi.spyOn(runtime.process, 'readProcessIncarnation').mockImplementation((pid) => testIncarnation(pid));
+  const bind = vi.fn();
+  let observation: FailureDomainObservation = { kind: 'unknown', reason: 'test' };
+  const kill = vi.fn(() => {
+    observation = { kind: 'absent' };
+    return { kind: 'entered' as const };
+  });
+  vi.spyOn(windowsJobs, 'windowsProviderJob').mockReturnValue({
+    bind,
+    domain: { observe: () => observation, kill, hasEntered: () => true },
+  });
+  const failure = await startProviderGuardianRole('/unused', {
+    runtime,
+    pluginRoot: '/plugin',
+    baseDir: '/test',
+    exitProcess: vi.fn(),
+    observeRecordedProcessAsync: async () => 'absent',
+  }).catch((error: unknown) => error);
+  expect(bind).toHaveBeenCalledOnce();
+  if (!(failure instanceof GuardianConstructionCleanupHeldError)) throw new Error('Missing Windows construction hold');
+  expect(kill).not.toHaveBeenCalled();
+  observation = { kind: 'populated' };
+  expect((await failure.hold.retry()).kind).toBe('settled');
+  expect(kill).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])(

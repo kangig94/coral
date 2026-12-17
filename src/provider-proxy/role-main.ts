@@ -35,7 +35,7 @@ import {
   type RecordedContainmentIdentity,
   type RecordedProcessIdentity,
 } from '../infra/process-containment.js';
-import { gracefulKillByPid, type GracefulKillByPidOutcome } from '../infra/process-supervision.js';
+import { gracefulKill, gracefulKillByPid, type GracefulKillByPidOutcome } from '../infra/process-supervision.js';
 import { createRealRuntime } from '../runtime/real.js';
 import type { Runtime } from '../runtime/ports.js';
 import {
@@ -171,7 +171,7 @@ function buildContainmentEnvironment<Scope extends symbol>(
 ): ProcessContainmentEnvironment<Scope> {
   return {
     windowsJob:
-      process.platform === 'win32' && enforcerSecret !== undefined
+      ports.runtime.env.platform() === 'win32' && enforcerSecret !== undefined
         ? (identity) => windowsProviderJob(enforcerSecret, identity).domain
         : undefined,
     failureDomain:
@@ -529,9 +529,10 @@ function gracefulKillFailureDetail(outcome: Exclude<GracefulKillByPidOutcome, { 
 
 /** An undetached reaper remains a pid target and must not be promoted to a process-group identity. */
 async function reapUnheldOrdinaryProcess(
-  identity: RecordedProcessIdentity,
+  spawned: SpawnedRoleProcess,
   ports: ProviderRoleMainPorts,
 ): Promise<GuardianConstructionCleanupDisposition> {
+  const identity = { pid: spawned.pid, incarnation: spawned.incarnation };
   const subject = { kind: 'reaper-process', identity } as const;
   const operatorExit = guardianConstructionOperatorExit(subject);
   const holding = (reason: string): GuardianConstructionCleanupDisposition => ({
@@ -542,6 +543,16 @@ async function reapUnheldOrdinaryProcess(
   });
   async function retry(): Promise<GuardianConstructionCleanupDisposition> {
     try {
+      // The guardian still owns this child. Windows cannot authorize a
+      // check-then-kill by PID, but the original child handle is unambiguous.
+      if (ports.runtime.env.platform() === 'win32') {
+        const child = spawned.child;
+        if (child.exitCode !== null || child.signalCode !== null) return { kind: 'settled' };
+        const request = gracefulKill(child, ports.runtime, ports.runtime.process.observeLiveness);
+        const result = 'settlement' in request ? await request.settlement : request;
+        if (result.kind === 'observed-absent') return { kind: 'settled' };
+        return holding(`Could not confirm reaper pid=${identity.pid} exited (${result.kind}).`);
+      }
       const readProcessIncarnation = ports.readProcessIncarnation ?? ports.runtime.process.readProcessIncarnation;
       const runtime: Runtime = {
         ...ports.runtime,
@@ -723,6 +734,7 @@ export function buildEnforcementOutcomeHandlers<Scope extends symbol>(
 /** Every created process remains owned until absence is confirmed or a retry capability retains it. */
 type GuardianConstructionPartial = Readonly<{
   proxyInstanceId: string;
+  boundWindowsJob: FailureDomainContainment | undefined;
   close: (() => Promise<void>) | null;
   reaperChannel: Pick<ControlClient, 'close'> | null;
   reaperSpawn: SpawnedRoleProcess | null;
@@ -752,7 +764,12 @@ async function unwindGuardianConstruction(
 ): Promise<GuardianConstructionCleanupDisposition> {
   const clock = createMonotonicClock(guardianConstructionUnwindClockScope);
   const containmentEnvironment = buildContainmentEnvironment(clock, ports, partial.proxyInstanceId);
-  const environment = { ...containmentEnvironment, failureDomain: leaf.failureDomain };
+  const boundJob = partial.boundWindowsJob;
+  const environment = {
+    ...containmentEnvironment,
+    failureDomain: leaf.failureDomain,
+    windowsJob: boundJob === undefined ? undefined : () => boundJob,
+  };
   const stranded: string[] = [];
   let proxyCleanup: GuardianConstructionCleanupDisposition = { kind: 'settled' };
   const attempt = async (label: string, run: () => Promise<void> | void): Promise<void> => {
@@ -793,11 +810,7 @@ async function unwindGuardianConstruction(
     }
   }
   if (partial.reaperSpawn !== null) {
-    const reaperSpawn = partial.reaperSpawn;
-    reaperCleanup = await reapUnheldOrdinaryProcess(
-      { pid: reaperSpawn.pid, incarnation: reaperSpawn.incarnation },
-      ports,
-    );
+    reaperCleanup = await reapUnheldOrdinaryProcess(partial.reaperSpawn, ports);
     if (reaperCleanup.kind === 'holding') {
       const detail = guardianConstructionCleanupHoldDetail(reaperCleanup);
       stranded.push(`reap the reaper process (${detail})`);
@@ -1041,6 +1054,7 @@ export async function startProviderGuardianRole(
   let reaperChannel: ControlClient | null = null;
   let close: (() => Promise<void>) | null = null;
   let proxySpawn: SpawnedRoleProcess | null = null;
+  let boundWindowsJob: FailureDomainContainment | undefined;
   let failedRoleSpawn: HeldRoleSpawn | null = null;
 
   try {
@@ -1122,9 +1136,11 @@ export async function startProviderGuardianRole(
       throw proxyDisposition.error;
     }
     proxySpawn = proxyDisposition;
-    if (process.platform === 'win32') {
+    if (ports.runtime.env.platform() === 'win32') {
       try {
-        windowsProviderJob(capsule.guardianReaperAuthSecret, proxySpawn).bind(self, reaperSpawn);
+        const job = windowsProviderJob(capsule.guardianReaperAuthSecret, proxySpawn);
+        job.bind(self, reaperSpawn);
+        boundWindowsJob = job.domain;
       } catch (error) {
         // The guardian has not armed the set or authorized any provider roots yet.
         proxySpawn.child.kill('SIGKILL');
@@ -1138,6 +1154,7 @@ export async function startProviderGuardianRole(
   } catch (error: unknown) {
     const partial = {
       proxyInstanceId: capsule.proxyInstanceId,
+      boundWindowsJob,
       close,
       reaperChannel,
       reaperSpawn,
@@ -1682,10 +1699,16 @@ export async function runProviderRoleMain(mode: ProviderRoleArgv, options: Provi
 
   let handle: ProviderRoleHandle;
   if (mode.role === 'guardian') {
+    // Closing the control sockets during rollback can leave only unref'd
+    // timers and children. Keep the guardian alive through the entire unwind
+    // so the coordinator receives the actual construction exit code.
+    const keepalive = runtime.time.setInterval(() => {}, 60_000);
     try {
       handle = await startProviderGuardianRole(mode.capsulePath, ports);
     } catch (error: unknown) {
-      return settleGuardianConstructionFailure(error, runtime, disposeRoleLifecycle);
+      return await settleGuardianConstructionFailure(error, runtime, disposeRoleLifecycle);
+    } finally {
+      runtime.time.clearInterval(keepalive);
     }
   } else if (mode.role === 'reaper') {
     try {

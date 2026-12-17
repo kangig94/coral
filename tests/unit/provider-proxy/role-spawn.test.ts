@@ -76,6 +76,30 @@ function baseOptions(overrides: Partial<RoleSpawnOptions> = {}): RoleSpawnOption
 }
 
 describe('spawnRoleProcess', () => {
+  it('retains the unarmed Windows proxy child if its incarnation cannot be read', async () => {
+    const { child, emitClose, killSignals } = createFakeChild(6002);
+    const observeLiveness = vi.fn((pid: number) => (pid === 6002 ? ('alive' as const) : ('absent' as const)));
+    const kill = vi.fn(() => true);
+    const runtime: Runtime = { ...realRuntime, process: { ...realRuntime.process, kill, observeLiveness } };
+    const ports = fakePorts({ spawn: () => child, runtime, readProcessIncarnation: () => null });
+    const disposition = spawnRoleProcess(
+      'proxy',
+      '/capsule.json',
+      { ...ports, platform: 'win32' },
+      baseOptions({ detached: true }),
+    );
+    if (disposition.kind !== 'held') throw new Error('Expected unarmed proxy to be retained');
+    await expect(disposition.retry()).resolves.toMatchObject({
+      kind: 'held-alive',
+      subject: { kind: 'process', pid: 6002 },
+    });
+    expect(killSignals).toEqual(['SIGTERM']);
+    expect(kill).not.toHaveBeenCalled();
+    expect(observeLiveness).not.toHaveBeenCalledWith(-6002);
+    emitClose();
+    await expect(disposition.retry()).resolves.toMatchObject({ kind: 'observed-absent' });
+  });
+
   it('never signals a detached failed spawn without identity and accepts only independent group absence', async () => {
     const { child, emitClose, unref } = createFakeChild(6_002);
     let groupLiveness: 'alive' | 'absent' = 'alive';

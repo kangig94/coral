@@ -24,6 +24,7 @@ import {
   CORAL_PROVIDER_PROXY_SET_IDLE_MS_ENV,
 } from '#src/coordinator/services/provider-proxy-set/capacity.js';
 import { readHandoffCapsuleFile } from '#src/provider-proxy/handoff-capsule.js';
+import { GUARDIAN_CONSTRUCTION_CONTAINMENT_SETTLED_EXIT_CODE } from '#src/provider-proxy/protocol.js';
 import { createRealRuntime } from '#src/runtime/real.js';
 import {
   assertBuildArtifactsAvailable,
@@ -245,6 +246,51 @@ async function launchHeldJob(
 }
 
 describe('coordinator-local provider host retirement', () => {
+  it.runIf(process.platform === 'win32')(
+    'falls back locally after proxy startup failure and reuses the slot',
+    async () => {
+      assertBuildArtifactsAvailable();
+      const world = createWorld({ [CORAL_MAX_PROVIDER_PROXY_SETS_ENV]: '1', CORAL_KB_ENABLE: '0' });
+      const preloader = join(world.home, 'fail-proxy.cjs');
+      const attempts = join(world.home, 'attempts.jsonl');
+      // The same unmodified backend bundle runs all roles. Fail only the first proxy before it opens control.
+      copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'fail-first-proxy.cjs'), preloader);
+      const coordinator = spawnCoordinator({
+        fixture: world.fixture,
+        home: world.home,
+        tempRoots: roots,
+        env: { ...world.env, NODE_OPTIONS: '--require=' + JSON.stringify(preloader) },
+      });
+      coordinators.push(coordinator);
+      const coordinatorPid = (await waitForDiscoveryRecord(world.home, 'prod', 15000)).pid;
+      const local = await launchHeldJob(world);
+      const failed = readFileSync(attempts, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { role: string; pid: number });
+      expect(failed.map((r) => r.role).sort()).toEqual([
+        '--provider-guardian',
+        '--provider-proxy',
+        '--provider-reaper',
+      ]);
+      expect(Number(readFileSync(join(world.home, 'guardian-exit'), 'utf8'))).toBe(
+        GUARDIAN_CONSTRUCTION_CONTAINMENT_SETTLED_EXIT_CODE,
+      );
+      expect(hostOwnerPid(local.codexPid)).toBe(coordinatorPid);
+      await waitForCondition(() => failed.every(({ pid }) => observeProcessLiveness(pid) === 'absent'), 30000);
+      writeFileSync(join(local.workDir, 'release'), '');
+      expect(await runCli(world, local.workDir, ['jobs', 'wait', local.jobId])).toContain('completed');
+      await waitForCondition(() => observeProcessLiveness(local.codexPid) === 'absent', 15000);
+      const next = await launchHeldJob(world);
+      const proxy = proxyRoleProcesses(world.home).find((role) => role.leaf.endsWith('/proxy'));
+      expect(proxy).toBeDefined();
+      expect(hostOwnerPid(next.codexPid)).toBe(proxy?.pid);
+      writeFileSync(join(next.workDir, 'release'), '');
+      expect(await runCli(world, next.workDir, ['jobs', 'wait', next.jobId])).toContain('completed');
+    },
+    180000,
+  );
+
   it('should retire a local-placement codex host once its finished job is terminal', async () => {
     assertBuildArtifactsAvailable();
     const world = createWorld();
