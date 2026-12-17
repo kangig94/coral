@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { observeProcessLiveness, probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
+import { terminateWindowsProcess } from '#src/infra/windows-coordinator-retirement.js';
 import {
   CORAL_MAX_PROVIDER_PROXY_SETS_ENV,
   CORAL_PROVIDER_PROXY_SET_IDLE_MS_ENV,
@@ -226,10 +227,13 @@ function codexAccount(world: World, account: string | null): Readonly<Record<str
 async function launchHeldJob(
   world: World,
   account: string | null = null,
+  previousWorkDir?: string,
 ): Promise<Readonly<{ workDir: string; jobId: string; codexPid: number }>> {
-  const workDir = mkdtempSync(join(tmpdir(), 'coral-local-host-work-'));
-  roots.push(workDir);
-  workDirs.push(workDir);
+  const workDir = previousWorkDir ?? mkdtempSync(join(tmpdir(), 'coral-local-host-work-'));
+  if (previousWorkDir === undefined) {
+    roots.push(workDir);
+    workDirs.push(workDir);
+  } else rmSync(join(workDir, 'running'));
   writeFileSync(join(workDir, 'prompt.txt'), 'Hold the turn until released.');
   const output = await runCli(
     world,
@@ -383,6 +387,65 @@ describe('provider proxy set sharing', () => {
     }
   }, 180_000);
 });
+
+it.runIf(process.platform === 'win32')(
+  'replaces a killed Windows local host mid-turn without disturbing the active proxy session',
+  async () => {
+    assertBuildArtifactsAvailable();
+    const world = createWorld({ [CORAL_MAX_PROVIDER_PROXY_SETS_ENV]: '1', CORAL_KB_ENABLE: '0' });
+    const coordinator = spawnCoordinator({
+      fixture: world.fixture,
+      home: world.home,
+      tempRoots: roots,
+      env: world.env,
+    });
+    coordinators.push(coordinator);
+    const coordinatorPid = (await waitForDiscoveryRecord(world.home, 'prod', 15000)).pid;
+    const sibling = await launchHeldJob(world);
+    const doomed = await launchHeldJob(world, 'local');
+    const proxy = proxyRoleProcesses(world.home).find((role) => role.leaf.endsWith('/proxy'));
+    expect(hostOwnerPid(sibling.codexPid)).toBe(proxy?.pid);
+    const wrapper = parentPid(doomed.codexPid);
+    const incarnation = probeProcessIncarnation(wrapper);
+    if (!incarnation) throw new Error('Missing local wrapper identity');
+    expect(parentPid(wrapper)).toBe(coordinatorPid);
+    const db = new DatabaseSync(storeDbPathForHome(world.home, 'prod'), { readOnly: true });
+    try {
+      const job = db.prepare('SELECT phase, finishing, terminal FROM projection_jobs WHERE job_id = ?');
+      expect(job.get(doomed.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
+      expect(terminateWindowsProcess({ pid: wrapper, incarnation })).toBe(true);
+      await waitForCondition(
+        () => [wrapper, doomed.codexPid].every((pid) => observeProcessLiveness(pid) === 'absent'),
+        10000,
+      );
+      await vi.waitFor(
+        () =>
+          expect(job.get(doomed.jobId)).toMatchObject({ phase: 'error', finishing: 0, terminal: expect.any(String) }),
+        { timeout: 30000 },
+      );
+      const terminal = JSON.parse(String(job.get(doomed.jobId)?.terminal));
+      expect(terminal.outcome).toMatchObject({
+        kind: 'provider_exit',
+        code: 1,
+        note: expect.stringContaining('exited unexpectedly'),
+      });
+      expect(job.get(sibling.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
+      expect(observeProcessLiveness(sibling.codexPid)).toBe('alive');
+      const replacement = await launchHeldJob(world, 'local', doomed.workDir);
+      expect(hostOwnerPid(replacement.codexPid)).toBe(coordinatorPid);
+      writeFileSync(join(replacement.workDir, 'release'), '');
+      expect(await runCli(world, replacement.workDir, ['jobs', 'wait', replacement.jobId])).toContain('completed');
+      await waitForCondition(() => observeProcessLiveness(replacement.codexPid) === 'absent', 15000);
+      expect(job.get(sibling.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
+      writeFileSync(join(sibling.workDir, 'release'), '');
+      expect(await runCli(world, sibling.workDir, ['jobs', 'wait', sibling.jobId])).toContain('completed');
+      expect(job.get(sibling.jobId)).toMatchObject({ phase: 'completed', finishing: 0 });
+    } finally {
+      db.close();
+    }
+  },
+  120000,
+);
 
 for (const placement of ['proxy', 'local']) {
   it(`settles a killed ${placement} host mid-turn as provider failure without holding or disturbing its sibling`, async (context) => {

@@ -351,6 +351,12 @@ Windows에서는 로컬 래퍼가 자신을 전용 Job Object에 넣고 유일�
 
 [번들 통합 테스트](../../tests/integration/coordinator/provider-host-placement.test.ts)는 첫 guardian의 종료 코드, 세 역할의 종료, 로컬 호스트의 소유자와 종료, 다음 작업의 proxy 소유자 및 두 작업의 완료를 확인한다. 실제 모델 호출 없이 로컬 Codex 테스트 서버로 검증했다. Linux cgroup 전용 장애 주입 두 건은 Windows에서 실행하지 않는다.
 
+### 17단계 — 작업 도중 로컬 호스트 강제 종료와 같은 경로에서의 재실행
+
+[호스트 배치 테스트](../../tests/integration/coordinator/provider-host-placement.test.ts)에서 한 계정이 proxy 슬롯을 점유한 채 다른 계정의 로컬 래퍼를 종료했다. Job Object가 서버를 회수하고 작업이 `provider_exit`로 확정된 직후에도 호스트 종료 확인은 진행 중일 수 있다. 이때 같은 계정과 작업 디렉터리로 다시 실행하면 기존에는 `provider_host_draining`으로 실패했다.
+
+[호스트 관리자](../../src/coordinator/live/provider-hosts/index.ts)는 예기치 않은 종료에도 기존 유휴 호스트 정리와 같은 방식으로 최대 30초 동안 해당 슬롯의 종료 확인을 기다린다. 이 변경은 모든 운영체제에 적용된다. 정리가 실패하거나 보류된 경우 슬롯을 열지 않는다. [단위 테스트](../../tests/unit/coordinator/live/provider-hosts/idle-acquisition.test.ts)에서 동시 요청의 대체 호스트 공유, 대기 시간 제한, 취소, 종료 및 정리 실패를 검증한다. Windows 번들 테스트에서 대체 작업과 먼저 실행 중이던 proxy 작업이 모두 완료됐다.
+
 실제 Claude 인계 후 추가 입력과 PTY를 설치한 환경의 TUI는 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
