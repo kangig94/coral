@@ -351,6 +351,7 @@ function isTemporarilyUnavailableAcquisition(
 }
 
 type ProviderOperationReconcilerDeps = Readonly<{
+  platform?: string;
   observation?: { bootId: string; log(message: string): void };
   requestContainment(identity: ProviderProxySetIdentity, request: ProviderOperationContainmentRequest): void;
   getProgressStore: () => Pick<JobProgressStore, 'getDb' | 'commit' | 'readStatus' | 'readLaunchProjection'>;
@@ -678,6 +679,7 @@ export class ProviderOperationReconciler
   #fatal = false;
   #startupInitializationSignal: AbortSignal | null = null;
   readonly #startupAbort = new AbortController();
+  readonly #startupBoundMs: number;
   #startupStartedAt: bigint | null = null;
   #startupExpiredAt: bigint | null = null;
   readonly #startupSets = new Map<ProviderProxySetKey, StartupSetAttempt>();
@@ -688,7 +690,7 @@ export class ProviderOperationReconciler
     return {
       phase: this.#startupExpiredAt === null ? 'recovering' : 'detached',
       elapsedMs: Number(this.#deps.time.monotonicNow() - this.#startupStartedAt),
-      boundMs: PROVIDER_OPERATION_STARTUP_BOUND_MS,
+      boundMs: this.#startupBoundMs,
       initialization:
         this.#startupInitializationSignal === null
           ? null
@@ -712,6 +714,10 @@ export class ProviderOperationReconciler
   }
 
   constructor(deps: ProviderOperationReconcilerDeps) {
+    // Windows authenticates a transferred set through PowerShell process and
+    // ACL probes. A cold probe can exhaust the POSIX startup window. Keep
+    // one bounded window shared by all sets, including during succession.
+    this.#startupBoundMs = deps.platform === 'win32' ? 5_000 : PROVIDER_OPERATION_STARTUP_BOUND_MS;
     const batchSize = deps.batchSize ?? 32;
     if (!Number.isSafeInteger(batchSize) || batchSize <= 0) {
       throw new RangeError('batchSize must be a positive safe integer.');
@@ -793,7 +799,7 @@ export class ProviderOperationReconciler
     const incidents: StartupReconciliationIncident[] = [];
     let setsVisited = 0;
     let operationsVisited = 0;
-    const deadline = this.#startupStartedAt + BigInt(PROVIDER_OPERATION_STARTUP_BOUND_MS);
+    const deadline = this.#startupStartedAt + BigInt(this.#startupBoundMs);
     const expiry = new Error('Provider operation startup reconciliation deadline expired.');
     const deadlineAbort = new AbortController();
     let timer: TimerHandle;
@@ -818,7 +824,7 @@ export class ProviderOperationReconciler
       }
       if (this.#startupInitializationSignal !== null) incidents.push({ kind: 'startup-initialization-detached' });
     };
-    timer = this.#deps.time.setTimeout(expire, PROVIDER_OPERATION_STARTUP_BOUND_MS);
+    timer = this.#deps.time.setTimeout(expire, this.#startupBoundMs);
     const startupSignal = AbortSignal.any([signal, deadlineAbort.signal]);
     for (const work of groupStartupProviderSetWork(records)) {
       this.#startupSets.set(work.key, { work, signal: AbortSignal.any([signal]), state: 'queued', incident: null });
