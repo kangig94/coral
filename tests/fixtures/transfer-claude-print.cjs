@@ -1,4 +1,4 @@
-// One stream-json child per execution. The second turn waits for an interrupt.
+// One stream-json child per execution. A gated turn waits for steering or interruption.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -33,6 +33,10 @@ function runPrint() {
   assert.equal(fs.existsSync(transcript), resuming);
   const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
   const input = readline.createInterface({ input: process.stdin });
+  const markActive = () => {
+    fs.writeFileSync(path.join(state, 'pid'), String(process.pid));
+    fs.renameSync(path.join(state, 'pid'), path.join(state, 'active'));
+  };
   const finish = (result) => {
     send({ type: 'result', subtype: 'success', session_id: session, result, is_error: false, num_turns: 1 });
     input.close();
@@ -54,12 +58,23 @@ function runPrint() {
     assert.equal(message.type, 'user');
     fs.appendFileSync(transcript, JSON.stringify(message) + '\n');
     send({ ...message, session_id: session, isReplay: true });
-    if (!resuming) {
+    if (fs.existsSync(path.join(state, 'transfer'))) {
+      assert.equal(resuming, false);
+      if (!fs.existsSync(path.join(state, 'active'))) {
+        fs.writeFileSync(path.join(state, 'session'), session);
+        markActive();
+        send({
+          type: 'assistant',
+          message: { content: [{ type: 'tool_use', name: 'Grep', input: { pattern: 'before-transfer' } }] },
+        });
+      } else {
+        finish(`steered ${session} ${process.pid} ${message.message.content}`);
+      }
+    } else if (!resuming) {
       fs.writeFileSync(path.join(state, 'session'), session);
       finish('created ' + session);
     } else if (!fs.existsSync(path.join(state, 'interrupted'))) {
-      fs.writeFileSync(path.join(state, 'pid'), String(process.pid));
-      fs.renameSync(path.join(state, 'pid'), path.join(state, 'active'));
+      markActive();
     } else {
       finish('resumed ' + session);
     }

@@ -399,21 +399,81 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
   }, 30_000);
 }
 
+async function startClaudeHost(version?: string) {
+  assertBuildArtifactsAvailable();
+  const world = createTransferWorld('claude');
+  const fixture = createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled', ...(version ? { version } : {}) });
+  const requireFromBridge = createRequire(join(fixture.root, 'bridge', 'coral-claude-appserver.cjs'));
+  expect(() => requireFromBridge.resolve('@lydell/node-pty')).toThrow(/Cannot find module/u);
+  coordinators.push(
+    spawnCoordinator({ fixture, home: world.home, tempRoots: roots, env: world.env, supervised: true }),
+  );
+  const incumbent = await waitForDiscoveryRecord(world.home, 'prod', 15_000);
+  const state = (file: string) => readFileSync(join(world.state, file), 'utf8');
+  const activeChild = async () => {
+    await waitForCondition(() => existsSync(join(world.state, 'active')), 30_000);
+    const pid = Number(state('active'));
+    const incarnation = await observedIncarnation(pid);
+    if (!incarnation) throw new Error('Claude exited before the turn was released.');
+    const child = { pid, incarnation };
+    hostProcesses.push(child);
+    return child;
+  };
+  return { world, fixture, incumbentPid: incumbent.pid, state, activeChild };
+}
+
 describe('real-process provider host transfer', () => {
+  it.runIf(process.platform === 'win32')(
+    'steers the same running Claude print turn through a successor without relaunching it',
+    async () => {
+      const { world, fixture, incumbentPid, state, activeChild } = await startClaudeHost('0.0.1');
+      let serving = fixture;
+      const cli = (...args: string[]) => runCli(serving, world, args);
+      try {
+        writeFileSync(join(world.state, 'transfer'), 'wait for a second message');
+        const jobId = launchedJobId(await cli('claude', '-i', 'Wait for input.'));
+        const waiter = startCli(fixture, world, ['jobs', 'wait', jobId, '--verbose']);
+        const child = await activeChild();
+        const session = state('session');
+        await waitForCondition(() => waiter.stdout().includes('before-transfer'), 30_000);
+        const capsule = readOnlyCapsule(world.home);
+        if (!capsule) throw new Error('Claude did not run inside a provider host.');
+        const hosts = recordHostProcesses(capsule.capsule);
+        expect(handoffCapsuleControllerBuildSetId(capsule.capsule)).toBe(buildSetIdOf(fixture));
+
+        const { newerFixture, acceptedOwners } = await upgradeTo(world, incumbentPid);
+        serving = newerFixture;
+        expect(buildSetIdOf(serving)).not.toBe(buildSetIdOf(fixture));
+        expect(acceptedOwners).toEqual(expect.arrayContaining(['provider-proxy-sets', 'provider-operations']));
+        await capsuleNamesController(world.home, serving);
+        await waitForCondition(() => observeProcessLiveness(incumbentPid) === 'absent', 30_000);
+        expect(hostsAlive([...hosts, child])).toBe(true);
+        await cli('jobs', 'send', jobId, '-i', 'after-transfer');
+        expect(await waiter.completed, waiter.output()).toBe(0);
+        expect(waiter.stdout()).toContain('read by the agent');
+        const result = join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', '1', 'result.md');
+        expect(readFileSync(result, 'utf8').trim()).toBe(`steered ${session} ${child.pid} after-transfer`);
+        const detail = await cli('jobs', 'detail', jobId);
+        expect(detail).toMatch(/Execution #1\s+Phase: completed/u);
+        expect(detail).not.toContain('Execution #2');
+        await waitForCondition(() => observeProcessLiveness(child.pid) === 'absent', 10_000);
+        expect(hostsAlive(hosts)).toBe(true);
+      } finally {
+        await cli('backend', 'shutdown');
+        await waitForCondition(
+          () => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'),
+          70_000,
+        );
+      }
+    },
+    240_000,
+  );
+
   it.runIf(process.platform === 'win32')(
     'interrupts and resumes a Claude print session in a plugin without node-pty',
     async () => {
-      assertBuildArtifactsAvailable();
-      const world = createTransferWorld('claude');
-      const fixture = createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled' });
-      const requireFromBridge = createRequire(join(fixture.root, 'bridge', 'coral-claude-appserver.cjs'));
-      expect(() => requireFromBridge.resolve('@lydell/node-pty')).toThrow(/Cannot find module/u);
+      const { world, fixture, state, activeChild } = await startClaudeHost();
       const cli = (...args: string[]) => runCli(fixture, world, args);
-      const state = (file: string) => readFileSync(join(world.state, file), 'utf8');
-      coordinators.push(
-        spawnCoordinator({ fixture, home: world.home, tempRoots: roots, env: world.env, supervised: true }),
-      );
-      await waitForDiscoveryRecord(world.home, 'prod', 15_000);
       try {
         const jobId = launchedJobId(await cli('claude', '-i', 'Start a conversation.'));
         const result = (execution: string) =>
@@ -429,11 +489,7 @@ describe('real-process provider host transfer', () => {
         const session = state('session');
         expect(result('1')).toBe(`created ${session}`);
         expect(launchedJobId(await cli('jobs', 'send', jobId, '-i', 'Wait for interruption.'))).toBe(jobId);
-        await waitForCondition(() => existsSync(join(world.state, 'active')), 30_000);
-        const pid = Number(state('active'));
-        const incarnation = await observedIncarnation(pid);
-        if (!incarnation) throw new Error('Claude exited before interruption.');
-        hostProcesses.push({ pid, incarnation });
+        const { pid } = await activeChild();
         expect(await cli('jobs', 'abort', jobId)).toContain(jobId);
         const waiter = startCli(fixture, world, ['jobs', 'wait', jobId]);
         await waiter.completed;
