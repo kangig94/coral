@@ -11,7 +11,8 @@ assert.equal(process.platform, 'win32');
 const home = mkdtempSync(join(tmpdir(), 'coral 기동 '));
 const build = fileURLToPath(new URL('../clients/build/', import.meta.url));
 const bridge = join(home, 'plugin', 'bridge');
-const testLoss = process.argv.includes('--supervisor-loss');
+const testHang = process.argv.includes('--supervisor-hang');
+const testLoss = testHang || process.argv.includes('--supervisor-loss');
 const testRelay = process.argv.includes('--relay-loss');
 if (testLoss || testRelay) cpSync(build, bridge, { recursive: true });
 const cli = join(testLoss || testRelay ? bridge : build, 'coral-cli');
@@ -28,10 +29,11 @@ Object.assign(env, {
   CLAUDE_CONFIG_DIR: join(home, '.claude'),
 });
 
-// Exercise a real IPC disconnect in the isolated replacement only. Keep
+// Exercise a real IPC failure in the isolated replacement only. Keep
 // the staged bundles and their integrity checks intact.
 const disconnect = join(home, 'disconnect');
 const released = join(home, 'released');
+const stalled = join(home, 'stalled');
 if (testLoss) {
   const preload = join(home, 'disconnect.cjs');
   writeFileSync(
@@ -44,6 +46,14 @@ if (testLoss) {
         if (!fs.existsSync(trigger) || fs.readFileSync(trigger, 'utf8') !== String(process.pid)) return;
         clearInterval(poll);
         fs.unlinkSync(trigger);
+        if (${testHang}) {
+          if (!process.connected) throw new Error('Expected a connected recovery channel');
+          fs.writeFileSync(${JSON.stringify(stalled)}, String(process.pid));
+          // Leave IPC open and block the event loop. Bound the fault even
+          // when running against a build without silent-supervisor recovery.
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12 * 60_000);
+          return;
+        }
         process.once('disconnect', () => {
           process.once('exit', (code) => fs.writeFileSync(${JSON.stringify(released)}, String(code)));
         });
@@ -186,6 +196,20 @@ async function replaceSupervisor(first) {
   });
   const replacement = await waitForSupervisor(first, supervision, incarnation, first.parent);
   writeFileSync(disconnect, String(replacement));
+  if (testHang) {
+    const startedAt = performance.now();
+    for (let i = 0; i < 50 && !existsSync(stalled); i++) await delay(100);
+    assert.equal(readFileSync(stalled, 'utf8'), String(replacement));
+    while (!exited(replacement) && performance.now() - startedAt < 700_000) {
+      assert.deepEqual(current(), first);
+      await delay(1000);
+    }
+    const elapsed = performance.now() - startedAt;
+    assert.ok(exited(replacement), 'Unresponsive replacement kept the supervisor lock');
+    assert.ok(elapsed >= 650_000, 'Supervisor exited before the lapse and both grace periods');
+    console.log(`Stalled replacement exited after ${Math.round(elapsed / 1000)} seconds.`);
+    return waitForSupervisor(first, supervision, incarnation, replacement);
+  }
   for (let i = 0; i < 150 && !exited(replacement); i++) {
     assert.deepEqual(current(), first);
     await delay(100);
@@ -249,7 +273,9 @@ try {
   checkStatus();
   await shutdown(next);
   console.log('Verified concurrent Windows backend startup, reuse, shutdown and same-home restart.');
-  if (testLoss)
+  if (testHang)
+    console.log('Verified replacement after a connected supervisor stalled without restarting the coordinator.');
+  else if (testLoss)
     console.log('Verified supervisor replacement after process loss and IPC disconnect without a coordinator restart.');
   if (testRelay) console.log('Verified relay replacement without restarting the coordinator or supervisor.');
 } finally {
