@@ -43,8 +43,10 @@ try {
 
   const command = input.tool_input?.command;
   if (typeof command !== 'string') process.exit(0);
+  const background = input.tool_input.run_in_background === true;
+  const backgroundProject = background && process.platform === 'win32' ? projectDirFromInput(input) : null;
   const rewrite = powershell
-    ? rewritePowerShell(command, BRIDGE_DIR, input.session_id, requiresAllow)
+    ? rewritePowerShell(command, BRIDGE_DIR, input.session_id, requiresAllow, backgroundProject)
     : rewriteBash(command, input.session_id, requiresAllow);
   const autoApprove = rewrite?.autoApprove;
   // Codex rejects updatedInput without allow; mixed commands must retain normal permission checks.
@@ -63,7 +65,7 @@ try {
   // Wrap any command that will actually run in the background so it records its
   // own start/liveness/exit in the live-work registry. Best-effort: beginBgTask
   // returns null (⇒ command left unwrapped) on invalid session or I/O error.
-  if (!powershell && updatedInput.run_in_background === true) {
+  if (!powershell && background) {
     const bg = beginBgTask(projectDirFromInput(input), input.session_id);
     if (bg) {
       nextCommand = `${bg.wrapper}\n${nextCommand}`;

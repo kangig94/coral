@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { delimiter, join } from 'node:path';
+import { reserveBgTask } from './live-work-registry.mjs';
 
 // PowerShell recognizes typographic quotation marks as delimiters too.
 function quote(value) {
@@ -43,10 +44,14 @@ foreach ($node in $commands) {
   $wait = $words.Count -ge 3 -and $words[1].Extent.Text -ceq 'jobs' -and $words[2].Extent.Text -ceq 'wait'
   [Console]::WriteLine(('{0} {1} {2}' -f $words[0].Extent.StartOffset, [int]($node.InvocationOperator -eq 'Ampersand'), [int]$wait))
 }
+foreach ($node in $tree.FindAll({param($n) $n -is [Management.Automation.Language.ExitStatementAst]}, $true)) {
+  $start = if ($node.Pipeline) { $node.Pipeline.Extent.StartOffset } else { $node.Extent.EndOffset }
+  [Console]::WriteLine(('exit {0} {1}' -f $start, $node.Extent.EndOffset))
+}
 `;
 
-function commandPositions(command) {
-  if (process.platform !== 'win32') return [];
+function inspectScript(command) {
+  if (process.platform !== 'win32') return '';
   const exe = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', inspect], {
     input: Buffer.from(command).toString('base64'),
@@ -54,37 +59,80 @@ function commandPositions(command) {
     windowsHide: true,
     timeout: 1500,
   });
-  if (result.status !== 0) return [];
-  return Array.from(result.stdout.matchAll(/^(\d+) ([01]) ([01])$/gm), ([, start, called, wait]) => ({
-    start: Number(start), called: called === '1', wait: wait === '1',
-  }));
+  return result.status === 0 ? result.stdout : '';
 }
 
-export function rewritePowerShell(command, bridge, sessionId, requiresAllow) {
-  if (!/coral-cli/iu.test(command)) return null;
+export function rewritePowerShell(command, bridge, sessionId, requiresAllow, backgroundProject) {
+  if (!backgroundProject && !/coral-cli/iu.test(command)) return null;
   const args = literalInvocation(command);
   if (!args && requiresAllow) return null;
 
+  const task = backgroundProject && reserveBgTask(backgroundProject, sessionId);
   const cli = quote(process.execPath) + ' ' + quote(join(bridge, 'coral-cli'));
   const prefix = ['$env:PATH = ' + quote(bridge + delimiter) + ' + $env:PATH'];
   if (typeof sessionId === 'string' && sessionId.length > 0) {
     prefix.push('if ($null -eq $env:CORAL_OWNER) { $env:CORAL_OWNER = ' + quote(sessionId) + ' }');
   }
   let wait = false;
+  let invokesCli = !!args;
   if (args) {
     wait = args[0] === 'jobs' && args[1] === 'wait';
     command = ['&', cli, ...args.map(quote)].join(' ');
   } else {
-    const positions = commandPositions(command);
-    if (!positions.length) return null;
-    // UTF-16 offsets match JavaScript strings. Edit right-to-left so each
-    // replacement still refers to the original command, including nested calls.
-    for (const position of positions.reverse()) {
-      const { start, called } = position;
+    const tree = /coral-cli|\bexit\b/iu.test(command) ? inspectScript(command) : '';
+    const edits = [];
+    for (const [, offset, called, waits] of tree.matchAll(/^(\d+) ([01]) ([01])$/gm)) {
+      const start = Number(offset);
       if (command.slice(start, start + 9).toLowerCase() !== 'coral-cli') return null;
-      command = command.slice(0, start) + (called ? '' : '& ') + cli + command.slice(start + 9);
-      wait ||= position.wait;
+      edits.push({ start, end: start + 9, text: (called === '1' ? '' : '& ') + cli });
+      invokesCli = true;
+      wait ||= waits === '1';
+    }
+    if (!invokesCli && !task) return null;
+    // Explicit exit runs finally but does not set LASTEXITCODE. Capture its
+    // operand once, only at a real exit statement (never inside string data).
+    if (task) {
+      for (const [, from, to] of tree.matchAll(/^exit (\d+) (\d+)$/gm)) {
+        const start = Number(from);
+        const end = Number(to);
+        if (start === end) {
+          edits.push({ start, end, text: ' ($__coralCode = 0)' });
+        } else {
+          edits.push({ start, end: start, text: ' ($__coralCode = (' });
+          edits.push({ start: end, end, text: '))' });
+        }
+      }
+    }
+    // PowerShell and JS use UTF-16 offsets. Edit right-to-left.
+    for (const { start, end, text } of edits.sort((a, b) => b.start - a.start)) {
+      command = command.slice(0, start) + text + command.slice(end);
     }
   }
-  return { command: [...prefix, command].join('\n'), wait, autoApprove: !!args };
+  if (invokesCli) command = [...prefix, command].join('\n');
+  if (task) command = wrapBackground(command, task);
+  return { command, wait, autoApprove: !!args };
+}
+
+// Keep the command in the host shell. A second PowerShell process would change
+// its session state, streams and cancellation semantics. Tracking is best effort.
+function wrapBackground(command, task) {
+  return `$__coralBase = ${quote(join(task.dir, task.id))}
+$__coralLock = $__coralCode = $null
+try {
+  $__coralLock = [IO.File]::Open(($__coralBase + '.pslock'), 'CreateNew', 'ReadWrite', 'None')
+  [IO.File]::Open(($__coralBase + '.started'), 'CreateNew').Dispose()
+} catch {}
+try {
+${command}
+  $__coralCode = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+} catch {
+  $__coralCode = 1
+  throw
+} finally {
+  try {
+    if ($null -ne $__coralCode) { [IO.File]::Open(($__coralBase + '.exited.' + [int]$__coralCode), 'CreateNew').Dispose() }
+  } catch {}
+  if ($null -ne $__coralLock) { $__coralLock.Dispose() }
+}
+if ($__coralCode) { exit $__coralCode }`;
 }
