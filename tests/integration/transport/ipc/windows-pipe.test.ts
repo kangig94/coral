@@ -155,6 +155,49 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
     }
   });
 
+  it('bounds missing retirement notices and skips the wait for inherited legacy tickets', async () => {
+    const path = windowsCoordinatorPipe(join(tmpdir(), randomUUID()), 'prod');
+    const route = () => ({
+      server: createServer({ pauseOnConnect: true }),
+      path,
+      accept: (socket: Socket) => socket.destroy(),
+    });
+    const original = route();
+    const next = route();
+    const executable = join(process.cwd(), 'clients/build/coral-backend.cjs');
+    const relay = await startWindowsRelay([original], executable);
+    if ('kind' in relay) throw new Error('Unexpected existing relay');
+    try {
+      const { lease, secret } = relay.ticket;
+      const legacy = await startWindowsRelay([next], executable, { lease, secret });
+      if ('kind' in legacy) throw new Error('Unexpected existing relay');
+      const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const drained = vi.fn();
+        const waiting = relay.waitForAdmissions().then(drained);
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(drained).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await waiting;
+        expect(warning).toHaveBeenCalledExactlyOnceWith('Windows relay route retirement timed out');
+
+        legacy.activate();
+        await relay.waitForAdmissions();
+        await legacy.waitForAdmissions();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(warning).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+        warning.mockRestore();
+        legacy.close();
+      }
+    } finally {
+      relay.close();
+      await Promise.all([close(original.server), close(next.server)]);
+    }
+  });
+
   it('queues a graceful request only for the named admission and delivers it once', async () => {
     const id = randomUUID();
     const incarnation = probeProcessIncarnation(process.pid);
