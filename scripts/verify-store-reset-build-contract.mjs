@@ -8,6 +8,7 @@ import {
   CURRENT_STRICT_BUNDLE_MANIFEST_FILE,
   LEGACY_CLI_BUNDLE_FILE,
   SUCCESSION_CAPABILITIES_FILE,
+  WINDOWS_CLI_LAUNCHER,
 } from '../src/infra/bundle-manifest-address.ts';
 
 const [targetArgument, sourceArgument] = process.argv.slice(2);
@@ -21,6 +22,7 @@ const requiredBundleFiles = [
   'coral-sentinel.cjs',
   CLI_BUNDLE_FILE,
   LEGACY_CLI_BUNDLE_FILE,
+  WINDOWS_CLI_LAUNCHER,
   'coral-claude-appserver.cjs',
   'coral-durable-wrapper.cjs',
   'package.json',
@@ -62,6 +64,24 @@ const identities = [
   runIdentityProbe(CLI_BUNDLE_FILE),
   runIdentityProbe('coral-claude-appserver.cjs'),
 ];
+if (process.platform === 'win32') {
+  for (const [shell, args] of [
+    ['cmd.exe', ['/d', '/c']],
+    ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command']],
+    ['pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command']],
+  ]) {
+    const result = spawnSync(shell, [...args, 'coral-cli --print-store-reset-build-identity'], {
+      env: { ...process.env, PATH: `${targetDir};${process.env.PATH}` },
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    if (result.error || result.status !== 0 || result.stderr !== '') {
+      throw new Error(`${shell} failed to run ${WINDOWS_CLI_LAUNCHER}: ${result.error ?? result.stderr}`);
+    }
+    identities.push(parseJson(Buffer.from(result.stdout), `${shell} CLI identity probe`));
+  }
+}
 // Field-wise, not `JSON.stringify` — the probe returns a schema-parsed object, so its key order follows the
 // Zod declaration while the manifest's follows the build script. Key order was never part of the identity
 // contract, and comparing serialized text made an unrelated schema edit look like a build mismatch.

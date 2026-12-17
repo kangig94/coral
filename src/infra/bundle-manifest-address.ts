@@ -12,6 +12,9 @@ export const SUCCESSION_CAPABILITIES_FILE = `succession-capabilities.${SUCCESSIO
  */
 export const CLI_BUNDLE_FILE = 'coral-cli' as const;
 
+/** Windows shells search PATHEXT. Both run the same adjacent Node CLI. */
+export const WINDOWS_CLI_LAUNCHER = `${CLI_BUNDLE_FILE}.cmd` as const;
+
 /**
  * A byte-identical copy of {@link CLI_BUNDLE_FILE}. Builds through 0.10.x validate and launch the CLI of a
  * newer bundle under this name; without it they refuse the handoff and re-publish their own store

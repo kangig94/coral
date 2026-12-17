@@ -23,6 +23,7 @@
     "clients/bridge/coral-sentinel.cjs",
     "clients/bridge/coral-cli",
     "clients/bridge/coral-cli.cjs",
+    "clients/bridge/coral-cli.cmd",
     "clients/bridge/package.json",
     "clients/bridge/coral-claude-appserver.cjs",
     "clients/bridge/coral-durable-wrapper.cjs",
