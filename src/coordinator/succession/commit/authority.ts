@@ -26,8 +26,8 @@ export function createCommitAuthority(ports: SuccessionCommitPorts) {
     // The final drain runs after the incumbent's release sequence.
     const listener = ports.listener();
     if (listener.relay) {
-      listener.resumeConnections?.();
-      for (const entry of listener.compatibilityListeners ?? []) entry.resumeConnections?.();
+      void listener.resumeConnections?.();
+      for (const entry of listener.compatibilityListeners ?? []) void entry.resumeConnections?.();
     }
     return writersOrThrow().releaseAuthority({ kind: 'successor', handOver: () => handOverOpenConnections(attempt) });
   };

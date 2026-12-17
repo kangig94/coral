@@ -244,7 +244,9 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
       // A socket with a partial first frame still belongs to the incumbent
       // until its original deadline. Only then start the final send budget.
       if (current.relay)
-        await Promise.all(listeningClaim(current).map(({ listener }) => listener.resumeConnections?.()));
+        await Promise.all(
+          listeningClaim(current).map(({ listener }) => listener.resumeConnections?.() ?? Promise.resolve()),
+        );
       const drain = async (): Promise<void> => {
         await Promise.all(
           listeningClaim(current).map((entry) => {
@@ -323,7 +325,7 @@ export async function createSuccessionAttemptChannel(
     }
     if (message.kind !== 'connection') closeHandle(handle);
     if (message.kind === 'relay-serving' && listener.relay && channelState.stopForwarding) {
-      for (const entry of claim) entry.listener.resumeConnections?.();
+      for (const entry of claim) void entry.listener.resumeConnections?.();
       return;
     }
     if (message.kind === 'release-request') {

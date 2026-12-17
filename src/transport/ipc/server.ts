@@ -1463,7 +1463,7 @@ function acceptTrackedSocket(
       complete = true;
       socket.pause();
       timers.clearTimeout(timer);
-      if (released) resume();
+      if (released) void resume();
     };
     socket.once('error', drop);
     socket.once('close', release);

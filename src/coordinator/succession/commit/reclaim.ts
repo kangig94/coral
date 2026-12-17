@@ -52,8 +52,8 @@ export function createCommitReclaim(ports: SuccessionCommitPorts, dependencies: 
     const listener = ports.listener();
     if (!listener.relay) return;
     listener.relay.setServing(true);
-    listener.resumeConnections?.();
-    for (const entry of listener.compatibilityListeners ?? []) entry.resumeConnections?.();
+    void listener.resumeConnections?.();
+    for (const entry of listener.compatibilityListeners ?? []) void entry.resumeConnections?.();
   }
 
   function wakeForRetry(retry: AttemptRetry): void {
