@@ -246,6 +246,15 @@ function hostsAlive(recorded: readonly { pid: number; incarnation: ProcessIncarn
   return recorded.every(({ pid, incarnation }) => probeProcessIncarnation(pid) === incarnation);
 }
 
+type StartedTurn = Readonly<{ threadId: string; turnId: string; pid: number }>;
+
+function startedTurns(world: TransferWorld): StartedTurn[] {
+  return readFileSync(join(world.state, 'turns.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as StartedTurn);
+}
+
 /** Starts the old build, launches one codex job, and waits until it runs inside an independently living host. */
 async function startProxiedJob(world: TransferWorld): Promise<
   Readonly<{
@@ -255,6 +264,7 @@ async function startProxiedJob(world: TransferWorld): Promise<
     jobId: string;
     hosts: readonly { pid: number; incarnation: ProcessIncarnation }[];
     server: { pid: number; incarnation: ProcessIncarnation };
+    turn: StartedTurn;
     waiter: ReturnType<typeof startCli>;
   }>
 > {
@@ -274,21 +284,22 @@ async function startProxiedJob(world: TransferWorld): Promise<
   coordinators.push(old);
   const incumbent = await waitForDiscoveryRecord(world.home, 'prod', 15_000);
   const jobId = launchedJobId(await runCli(oldFixture, world, ['codex', '-i', world.prompt]));
-  await waitForCondition(() => existsSync(join(world.state, 'job-running')), 60_000);
+  await waitForCondition(() => existsSync(join(world.state, 'turns.jsonl')), 60_000);
   let found: ReturnType<typeof readOnlyCapsule> = null;
   await waitForCondition(() => (found = readOnlyCapsule(world.home)) !== null, 30_000);
   if (found === null) throw new Error('The job did not run inside a provider host.');
   const capsule = (found as NonNullable<ReturnType<typeof readOnlyCapsule>>).capsule;
   expect(handoffCapsuleControllerBuildSetId(capsule)).toBe(buildSetIdOf(oldFixture));
   const hosts = recordHostProcesses(capsule);
-  const codexPid = Number(readFileSync(join(world.state, 'job-running'), 'utf8'));
+  const waiter = startCli(oldFixture, world, ['jobs', 'wait', jobId, '--verbose']);
+  await waitForCondition(() => waiter.stdout().includes('before-transfer'), 60_000);
+  const [turn] = startedTurns(world);
+  const codexPid = turn.pid;
   const codexIncarnation = await observedIncarnation(codexPid);
   if (codexIncarnation === null) throw new Error('Test server exited before transfer.');
   const server = { pid: codexPid, incarnation: codexIncarnation };
   hostProcesses.push(server);
-  const waiter = startCli(oldFixture, world, ['jobs', 'wait', jobId, '--verbose']);
-  await waitForCondition(() => waiter.stdout().includes('before-transfer'), 60_000);
-  return { oldFixture, old, incumbentPid: incumbent.pid, jobId, hosts, waiter, server };
+  return { oldFixture, old, incumbentPid: incumbent.pid, jobId, hosts, waiter, server, turn };
 }
 
 /** Launches a newer compatible build as contender and waits until it serves as the old build's successor. */
@@ -364,19 +375,17 @@ describe('real-process provider host transfer', () => {
     async () => {
       assertBuildArtifactsAvailable();
       const world = createTransferWorld('npm');
-      const { oldFixture, jobId, waiter } = await startProxiedJob(world);
+      const { oldFixture, jobId, waiter, turn } = await startProxiedJob(world);
       const cli = (...args: string[]) => runCli(oldFixture, world, args);
       try {
         expect(await cli('jobs', 'abort', jobId)).toContain(jobId);
         await waiter.completed;
         expect(waiter.output()).toContain('aborted');
-        expect(existsSync(join(world.state, 'terminal-interrupted'))).toBe(true);
+        expect(readFileSync(join(world.state, `terminal-${turn.turnId}`), 'utf8')).toBe('interrupted');
         writeFileSync(join(world.state, 'complete-next'), 'resume');
         expect(launchedJobId(await cli('jobs', 'send', jobId, '-i', 'Continue the interrupted turn.'))).toBe(jobId);
         expect(await cli('jobs', 'wait', jobId)).toContain('completed');
-        expect(readFileSync(join(world.state, 'resumed-thread'), 'utf8')).toBe(
-          readFileSync(join(world.state, 'started-thread'), 'utf8'),
-        );
+        expect(readFileSync(join(world.state, 'resumed-thread'), 'utf8')).toBe(turn.threadId);
         expect(
           readFileSync(join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', '2', 'result.md'), 'utf8'),
         ).toContain('done');
@@ -394,7 +403,7 @@ describe('real-process provider host transfer', () => {
   it('transfers a live host to a compatible build at once and keeps its job through startup recovery', async () => {
     assertBuildArtifactsAvailable();
     const world = createTransferWorld();
-    const { oldFixture, incumbentPid, jobId, hosts, waiter, server } = await startProxiedJob(world);
+    const { oldFixture, incumbentPid, jobId, hosts, waiter, server, turn } = await startProxiedJob(world);
 
     expect(existsSync(join(world.home, '.coral', 'gen2', 'builds'))).toBe(false);
 
@@ -407,12 +416,12 @@ describe('real-process provider host transfer', () => {
     expect(hostsAlive(hosts)).toBe(true);
     await capsuleNamesController(world.home, newerFixture);
     expect(hostsAlive([server])).toBe(true);
-    expect(Number(readFileSync(join(world.state, 'job-running'), 'utf8'))).toBe(server.pid);
+    expect(startedTurns(world)).toEqual([turn]);
     expect(readOnlyCapsule(world.home)?.capsule.buildSetId).toBe(buildSetIdOf(oldFixture));
 
-    writeFileSync(join(world.state, 'emit-after-transfer'), 'emit');
+    writeFileSync(join(world.state, `emit-${turn.turnId}`), 'emit');
     await waitForCondition(() => waiter.stdout().includes('after-transfer'), 60_000);
-    writeFileSync(join(world.state, 'release-job'), 'released');
+    writeFileSync(join(world.state, `release-${turn.turnId}`), 'released');
     expect(await waiter.completed, waiter.output()).toBe(0);
     expect(waiter.stdout()).toContain('before-transfer');
     expect(waiter.stdout()).toContain('after-transfer');
@@ -421,7 +430,7 @@ describe('real-process provider host transfer', () => {
     expect(detail).not.toMatch(/interrupted/iu);
     expect(
       readFileSync(join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', '1', 'result.md'), 'utf8'),
-    ).toContain('done');
+    ).toContain(`done ${turn.turnId}`);
     expect(hostsAlive(hosts)).toBe(true);
     expect(existsSync(join(world.home, '.coral', 'gen2', 'builds'))).toBe(false);
     if (process.platform === 'win32') {
