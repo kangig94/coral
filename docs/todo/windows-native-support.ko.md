@@ -297,7 +297,20 @@ PowerShell에서 PTY가 없는 플러그인 두 개와 실제 Claude Code 2.1.35
 
 [Windows 통합 테스트](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 [로컬 Claude 테스트 프로그램](../../tests/fixtures/transfer-claude-print.cjs)이 첫 진행 메시지를 보낸 뒤 추가 입력을 기다리게 한다. 두 빌드 사이의 인계와 기존 coordinator의 종료를 확인하고 새 빌드의 `jobs send`로 실행 중인 턴에 메시지를 보낸다. 기존 대기 CLI의 읽음 알림, 결과 파일의 세션 ID·프로세스 ID·추가 입력, 실행 횟수와 종료 후 프로세스 상태를 검증한다.
 
-실제 Claude에 인계 후 추가 입력을 보내는 경우, 인계 중 장애와 복구, PTY를 설치한 환경의 TUI, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증이 필요하다.
+### 11단계 — Claude 작업 인계 도중 새 coordinator 강제 종료
+
+[Windows 인계 테스트](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)에서 실제 Coral 프로세스와 로컬 Claude print 테스트 프로그램을 사용했다. [테스트용 백엔드](../../tests/fixtures/succession-interposition.ts)는 지정한 시점에 처음 도달한 프로세스만 자신의 PID를 파일에 기록하고 `SIGKILL`로 종료한다. 재시도와 복구 프로세스는 같은 파일을 다시 만들 수 없어 장애가 반복되지 않는다. 배포 번들에는 이 동작이 들어가지 않는다.
+
+| 강제 종료 시점 | PowerShell에서 관측한 복구 과정 |
+| --- | --- |
+| 새 coordinator가 저장소를 연 뒤 서비스 시작을 기록하기 직전 | 기존 coordinator가 쓰기 권한을 회수하고 인계를 보류했다. 자동 재시도에서 다른 시도 ID와 PID로 인계를 마쳤다. |
+| 서비스 시작과 접속 정보를 기록한 뒤 기존 coordinator에 확인을 보내기 직전 | 종료된 PID의 완료 기록이 잠시 남았다. 복구 프로세스가 기존 인계 기록을 이어받고 완료 기록의 PID와 제어 세대를 갱신했다. |
+
+테스트는 종료된 PID를 제외하고 인계 완료 기록의 PID, 인스턴스 ID, 빌드 ID를 현재 coordinator와 대조한다. 두 경우 모두 기존 대기 CLI와 provider 호스트가 유지됐다. 복구 후 `jobs send`로 보낸 메시지를 같은 Claude 자식 프로세스가 읽었고 기존 세션의 첫 실행에서 결과를 반환했다. 두 번째 실행은 만들어지지 않았다.
+
+실패 진단 중 [supervisor 기록 조회](../../tests/support/supervisor-evidence.ts)가 Windows에서 존재하지 않는 `/proc/locks`를 열어 원래 오류를 가리던 문제도 수정했다. Linux에서만 해당 잠금 표를 조회한다. Windows에서는 시작 기록과 인계 상태를 표시하고 잠금 보유자는 미확인으로 남긴다.
+
+기존 coordinator의 강제 종료, 실제 Claude에 인계 후 추가 입력을 보내는 경우, PTY를 설치한 환경의 TUI, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
