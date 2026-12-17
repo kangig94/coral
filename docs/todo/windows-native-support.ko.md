@@ -509,6 +509,16 @@ try {
 }
 ```
 
+### 31단계 — 빌드한 Windows CLI에서 실제 Codex 응답 확인
+
+PowerShell 7.7.1에서 `952018eb`를 `npm run build`로 빌드했다. Codex에 플러그인을 설치하지 않고 기존 로그인 프로필과 Codex CLI 0.177.3을 사용했다. Coral 상태와 작업 폴더는 임시 디렉터리로 분리했다.
+
+1. 빌드한 `clients\build\coral-cli.cmd codex -i hi`로 첫 실행을 시작했다.
+2. 같은 실행기의 `jobs wait <작업 ID> --embed`가 `completed`와 종료 코드 0을 반환했다. 응답은 “Hi! What would you like to work on?”이었고 `result.md` 내용과 일치했다.
+3. `backend shutdown` 후 coordinator와 테스트용 guardian, reaper, proxy가 종료된 것을 확인했다.
+
+이 검사는 실제 모델 호출과 결과 회수까지 확인한다. 플러그인 설치 후의 훅 실행이나 Codex 내부 도구의 셸 실행은 별도 검증 대상이다.
+
 ## 변경 전 재현 결과 (285b8b96)
 
 원본 작업 트리와 사용자 상태를 보호하기 위해 임시 복제본을 사용했다. CLI 실험은 USERPROFILE, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR을 임시 경로로 분리했다.
