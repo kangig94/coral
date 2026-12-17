@@ -243,10 +243,12 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
     drainIncumbentConnections: async (current, timeoutMs) => {
       // A socket with a partial first frame still belongs to the incumbent
       // until its original deadline. Only then start the final send budget.
-      if (current.relay)
+      if (current.relay) {
+        await current.relay.waitForAdmissions();
         await Promise.all(
           listeningClaim(current).map(({ listener }) => listener.resumeConnections?.() ?? Promise.resolve()),
         );
+      }
       const drain = async (): Promise<void> => {
         await Promise.all(
           listeningClaim(current).map((entry) => {

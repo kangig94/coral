@@ -40,12 +40,12 @@ export function acceptRelayConnections(
   secret: string,
   accept: (socket: Socket) => void,
   signal?: AbortSignal,
-): void {
-  const pending = new Set<Socket>();
+): () => Promise<void> {
+  const pending = new Map<Socket, Promise<void>>();
   signal?.addEventListener(
     'abort',
     () => {
-      for (const socket of pending) socket.destroy();
+      for (const socket of pending.keys()) socket.destroy();
     },
     { once: true },
   );
@@ -56,13 +56,20 @@ export function acceptRelayConnections(
       socket.destroy();
       return;
     }
-    pending.add(socket);
+    let finish!: () => void;
+    pending.set(
+      socket,
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
     const drop = () => socket.destroy();
     const timeout = setTimeout(drop, deadline);
     timeout.unref();
     const release = () => {
       clearTimeout(timeout);
       pending.delete(socket);
+      finish();
     };
     socket.once('close', release);
     socket.once('error', drop);
@@ -82,6 +89,11 @@ export function acceptRelayConnections(
       accept(socket);
     });
   });
+  // Snapshot only handshakes already accepted on this port. Later attempts
+  // cannot extend the wait beyond the existing authentication deadlines.
+  return async () => {
+    await Promise.all(pending.values());
+  };
 }
 
 function forward(pipe: Socket, port: number, secret: string): void {
@@ -195,7 +207,11 @@ export function runWindowsRelay(): void {
 }
 
 type Control = { activate: () => void; close: () => void };
-export type RelayLease = Control & { ticket: RelayTicket; setServing: (serving: boolean) => void };
+export type RelayLease = Control & {
+  ticket: RelayTicket;
+  setServing: (serving: boolean) => void;
+  waitForAdmissions: () => Promise<void>;
+};
 
 export function joinWindowsRelay(ticket: RelayTicket, routes: Route[], lost: () => void): Promise<Control> {
   if (!isWindowsCoordinatorPipe(ticket.lease) || !/^[0-9a-f]{64}$/u.test(ticket.secret)) {
@@ -246,8 +262,9 @@ export async function startWindowsRelay(
     secret: randomBytes(32).toString('hex'),
   };
   const bound: Route[] = [];
+  const admissions: Array<() => Promise<void>> = [];
   for (const { server, accept, path, signal } of routes) {
-    acceptRelayConnections(server, ticket.secret, accept, signal);
+    admissions.push(acceptRelayConnections(server, ticket.secret, accept, signal));
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, host, () => {
@@ -289,6 +306,9 @@ export async function startWindowsRelay(
   control = initial;
   return {
     ticket,
+    waitForAdmissions: async () => {
+      await Promise.all(admissions.map((wait) => wait()));
+    },
     setServing: (value) => {
       serving = value;
     },

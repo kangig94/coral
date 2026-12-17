@@ -23,7 +23,7 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
     const server = createServer({ pauseOnConnect: true });
     const admission = new AbortController();
     const accept = vi.fn((socket: Socket) => socket.destroy());
-    acceptRelayConnections(server, randomUUID(), accept, admission.signal);
+    const waitForAdmissions = acceptRelayConnections(server, randomUUID(), accept, admission.signal);
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const address = server.address();
@@ -33,8 +33,15 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
       await once(socket, 'data');
       const closed = new Promise<void>((resolve) => socket.once('close', resolve));
       socket.on('error', () => socket.destroy());
+      let drained = false;
+      const drain = waitForAdmissions().then(() => {
+        drained = true;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(drained).toBe(false);
       admission.abort();
-      await Promise.all([closed, close(server)]);
+      await Promise.all([closed, close(server), drain]);
+      expect(drained).toBe(true);
       expect(accept).not.toHaveBeenCalled();
     } finally {
       socket.destroy();

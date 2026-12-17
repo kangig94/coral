@@ -213,6 +213,25 @@ describe('succession attempt child channel', () => {
     await stalledDrain;
     expect(stalled.destroyed).toBe(true);
     callbacks.finishSend?.();
+
+    let admit!: () => void;
+    const admission = new Promise<void>((resolve) => {
+      admit = resolve;
+    });
+    listener.relay = {
+      ticket: { lease: 'lease', secret: 'secret' },
+      activate: vi.fn(),
+      close: vi.fn(),
+      setServing: vi.fn(),
+      waitForAdmissions: () => admission,
+    };
+    listener.resumeConnections = vi.fn(async () => undefined);
+    const finalDrain = attempt.drainIncumbentConnections(listener);
+    expect(await settled(finalDrain)).toBe(false);
+    expect(listener.resumeConnections).not.toHaveBeenCalled();
+    admit();
+    await finalDrain;
+    expect(listener.resumeConnections).toHaveBeenCalledOnce();
   });
 
   it('should refuse a listener for an address outside its claim before adopting anything', async () => {
