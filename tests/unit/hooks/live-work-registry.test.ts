@@ -1,9 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import type * as NodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sh } from './_git-shell.js';
 
 // `readdirSync` fails for two different reasons the registry must not treat alike: `ENOENT` (the directory was
 // never created — a decisive "nothing recorded here") and everything else (`EACCES`, `EIO`, ... — the read was
@@ -144,16 +145,13 @@ function bgMarkerCount(sessionId: string): number {
   }
 }
 
-// Run a wrapper preamble around a command in a real shell. A non-zero command
-// exit propagates through the wrapper (by design), so the throw is expected. The
+// Run a wrapper preamble around a command in a real shell. The
 // EXIT trap kills the heartbeat subshell; a `sleep 10` child mid-iteration is
 // bounded (self-exits within one interval) and never keeps the call open.
-function runWrapped(wrapper: string, command: string): void {
-  try {
-    execFileSync('sh', ['-c', `${wrapper}\n${command}`], { stdio: 'ignore' });
-  } catch {
-    // non-zero exit is expected — the wrapper preserves the command's exit code
-  }
+function runWrapped(wrapper: string, command: string) {
+  const child = spawnSync(sh, ['-c', `${wrapper}\n${command}`], { cwd: sandbox, stdio: 'ignore', timeout: 5000 });
+  expect(child.error).toBeUndefined();
+  return child.status;
 }
 
 describe('live-work-registry: subagents', () => {
@@ -296,7 +294,7 @@ describe('live-work-registry: bg task wrapper (beginBgTask)', () => {
 
   it('the wrapper records .started and the exit code, and reads as terminal', () => {
     const task = beginBgTask(projectDir, SESSION);
-    runWrapped(task.wrapper, 'exit 7');
+    expect(runWrapped(task.wrapper, 'exit 7')).toBe(7);
 
     const bgDir = bgDirFor(SESSION);
     expect(existsSync(join(bgDir, `${task.id}.started`))).toBe(true);
@@ -313,12 +311,7 @@ describe('live-work-registry: bg task wrapper (beginBgTask)', () => {
     const wrapper = bgWrapperPreamble(join(blocker, 'bg'), 'deadbeefdeadbeef');
     const sentinel = join(sandbox, 'ran.marker');
 
-    let status = 0;
-    try {
-      execFileSync('sh', ['-c', `${wrapper}\ntouch '${sentinel}'; exit 4`], { stdio: 'ignore' });
-    } catch (err) {
-      status = (err as { status?: number }).status ?? -1;
-    }
+    const status = runWrapped(wrapper, 'touch ran.marker; exit 4');
 
     expect(existsSync(sentinel)).toBe(true);
     expect(status).toBe(4);

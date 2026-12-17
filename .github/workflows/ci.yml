@@ -54,6 +54,10 @@ jobs:
           tests/unit/hooks/manifest-commands.test.ts
           tests/unit/hooks/hooks.test.ts
           tests/unit/hooks/bash-rewrite.test.ts
+          tests/unit/hooks/coral-hud.test.ts
+          tests/unit/hooks/inject-render.test.ts
+          tests/unit/hooks/live-work-registry.test.ts
+          tests/unit/hooks/project-ignore-arena.test.ts
           tests/unit/hooks/backend-warm-start.test.ts
           tests/unit/hooks/session-job-guard.test.ts
           tests/unit/infra/windows-shell.test.ts

@@ -28,7 +28,9 @@ describe('coral-hud account isolation', () => {
 
     expect(hudCacheFile(cacheDir, accountA)).not.toBe(hudCacheFile(cacheDir, accountB));
     expect(hudFetchLockPath(cacheDir, accountA)).not.toBe(hudFetchLockPath(cacheDir, accountB));
-    expect(coralBackendInfoPath('/home/operator')).toBe('/home/operator/.coral/gen2/run/coordinator.json');
+    expect(coralBackendInfoPath('/home/operator')).toBe(
+      join('/home/operator', '.coral', 'gen2', 'run', 'coordinator.json'),
+    );
   });
 
   it('allows macOS Keychain only for ambient Claude', () => {
@@ -122,7 +124,7 @@ describe('coral-hud backend counts end to end', () => {
         const child = execFile(
           process.execPath,
           [join(process.cwd(), 'clients/skills/statusline/coral-hud.mjs')],
-          { env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, HOME: home }, encoding: 'utf-8' },
+          { env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, HOME: home, USERPROFILE: home }, encoding: 'utf-8' },
           (_error, stdout) => resolve(stdout),
         );
         child.stdin?.end(JSON.stringify({ cwd: root, session_id: 'session-1', model: { display_name: 'O' } }));
@@ -191,7 +193,13 @@ describe('coral-hud reef rendering', () => {
         ['--require', preload, join(process.cwd(), 'clients/skills/statusline/coral-hud.mjs')],
         {
           input: JSON.stringify({ cwd: root, session_id: 'reef', model: { display_name: 'O' } }),
-          env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CODEX_HOME: join(root, 'codex'), HOME: home },
+          env: {
+            ...process.env,
+            CLAUDE_CONFIG_DIR: cfg,
+            CODEX_HOME: join(root, 'codex'),
+            HOME: home,
+            USERPROFILE: home,
+          },
           encoding: 'utf-8',
         },
       );
@@ -216,7 +224,12 @@ describe('coral-hud transcript rendering end to end', () => {
         transcript_path: transcript,
         model: { display_name: 'O' },
       }),
-      env: { ...process.env, CLAUDE_CONFIG_DIR: join(dir, 'cfg'), HOME: join(dir, 'home') },
+      env: {
+        ...process.env,
+        CLAUDE_CONFIG_DIR: join(dir, 'cfg'),
+        HOME: join(dir, 'home'),
+        USERPROFILE: join(dir, 'home'),
+      },
       encoding: 'utf-8',
     });
     rmSync(dir, { recursive: true, force: true });

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { bash, gitRoot } from './_git-shell.js';
 
 import {
   BASH_REWRITE_HOOK,
@@ -15,12 +16,6 @@ import {
 
 afterEach(cleanupFixtures);
 
-// Pin Git for Windows explicitly. System32's bash.exe launches WSL.
-const gitRoot =
-  process.platform === 'win32'
-    ? join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '..', '..', '..')
-    : undefined;
-const bash = gitRoot ? join(gitRoot, 'bin', 'bash.exe') : 'bash';
 const bridge = join(process.cwd(), 'clients', 'bridge');
 const BRIDGE_DIR = gitRoot
   ? execFileSync(join(gitRoot, 'usr', 'bin', 'cygpath.exe'), ['-u', bridge], { encoding: 'utf8' }).trim()

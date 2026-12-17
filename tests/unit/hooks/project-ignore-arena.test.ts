@@ -164,14 +164,19 @@ describe('project-ignore maintenance ownership', () => {
     const repositoryRoot = join(fixtureRoot, 'repository\nroot');
     const projectDir = join(repositoryRoot, 'nested\nproject');
     const home = join(fixtureRoot, 'fresh-home');
-    initRepository(repositoryRoot);
-    mkdirSync(join(projectDir, '.claude'), { recursive: true });
+    // Win32 rejects LF at directory creation. Pass the path directly to the
+    // owner there and check that resolution fails before it opens a lock.
+    const win32 = process.platform === 'win32';
+    if (!win32) {
+      initRepository(repositoryRoot);
+      mkdirSync(join(projectDir, '.claude'), { recursive: true });
+    }
     mkdirSync(home);
 
     const ownerScript = hookScript('project-ignore-owner.mjs');
     const child = spawnSync(process.execPath, [ownerScript, '--project-dir', projectDir, '--create-symlink'], {
       encoding: 'utf-8',
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -179,9 +184,9 @@ describe('project-ignore maintenance ownership', () => {
     const result = JSON.parse(child.stdout);
     expect(result).toMatchObject({
       status: 'refused',
-      artifacts: {
-        exclude: { state: 'refused', reason: 'project-path-unrepresentable' },
-      },
+      artifacts: win32
+        ? { symlink: { state: 'refused', reason: 'project-context-unresolvable' } }
+        : { exclude: { state: 'refused', reason: 'project-path-unrepresentable' } },
     });
     expect(child.stdout.trim()).toBe(JSON.stringify(result));
     expect(existsSync(join(home, '.coral'))).toBe(false);
@@ -203,7 +208,7 @@ describe('project-ignore maintenance ownership', () => {
       [hookScript('project-ignore-owner.mjs'), '--project-dir', repository, '--create-symlink'],
       {
         encoding: 'utf-8',
-        env: { ...process.env, HOME: home },
+        env: { ...process.env, HOME: home, USERPROFILE: home },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -238,7 +243,7 @@ describe('project-ignore maintenance ownership', () => {
       [hookScript('project-ignore-owner.mjs'), '--project-dir', repository, '--create-symlink'],
       {
         encoding: 'utf-8',
-        env: { ...process.env, HOME: home },
+        env: { ...process.env, HOME: home, USERPROFILE: home },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
