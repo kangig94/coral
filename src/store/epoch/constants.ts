@@ -3,6 +3,7 @@ export const STORE_DATABASE_FILE_NAME = 'store.db';
 export const STORE_EPOCH_METADATA_FILE_NAME = 'epoch.json';
 
 export const STORE_LOCK_FILE_NAME = '.lock';
+export const EPOCH_GUARD_FILE_NAME = '.coral-epoch-publication.lock';
 
 export const MAX_STORE_EPOCH_METADATA_BYTES = 64 * 1024;
 

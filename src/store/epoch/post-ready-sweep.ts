@@ -78,21 +78,21 @@ async function removeWhileExclusivelyLockedAsync(
   }
   if (attempt.kind === 'contended') return 'locked';
   const reapingPath = renameForReaping(runtime, dbDir, targetPath);
-  const removal =
-    reapingPath === null
-      ? 'removed'
-      : reapingPath === targetPath
-        ? 'target-failed'
-        : (await removeDuringPostReadySweep(runtime.storage, dbDir, reapingPath))
-          ? 'removed'
-          : 'target-failed';
+  // Windows holds a store-wide publication guard. Once renamed, the
+  // residue no longer needs it. Never block sibling readers across an await.
+  const remove = async (): Promise<LockedRemoval> => {
+    if (reapingPath === null) return 'removed';
+    if (reapingPath === targetPath) return 'target-failed';
+    return (await removeDuringPostReadySweep(runtime.storage, dbDir, reapingPath)) ? 'removed' : 'target-failed';
+  };
+  const removal = process.platform === 'win32' ? undefined : await remove();
   try {
     attempt.lease();
   } catch (error: unknown) {
     auditSweepFailure(lockPath, error);
     return 'lock-release-failed';
   }
-  return removal;
+  return removal ?? remove();
 }
 
 async function removeAfterReapingRenameAsync(

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -113,6 +114,56 @@ afterEach(() => {
 
 describe('store epoch lock-release durability barriers', () => {
   if (process.platform === 'win32') {
+    it('blocks the generated pre-compact reader during a Windows directory move', async () => {
+      const base = harness();
+      publishEpoch(base, '1');
+      const root = base.paths.coral.store.dbDir;
+      const hookPath = pathToFileURL(join(process.cwd(), 'clients/hooks/lib/store-epoch.mjs')).href;
+      const hook = (await import(hookPath)) as {
+        openLockedReadOnlyStoreDatabase(path: string, deadline: number): { close(): void };
+      };
+      const open = () => hook.openLockedReadOnlyStoreDatabase(epochPath(root, '1'), performance.now() + 100);
+      const guard = epochGuardPath(epochDirectory(root, '1'));
+      open().close();
+      expect(existsSync(guard)).toBe(false);
+      const move = attemptEpochMove(storeEpochLockPath(root, '1'));
+      if (move.kind !== 'acquired') throw new Error('Could not acquire epoch move lease');
+      try {
+        expect(() => open().close()).toThrow(/locked|wait budget/i);
+      } finally {
+        move.lease();
+      }
+      const reader = open();
+      try {
+        expect(attemptEpochMove(storeEpochLockPath(root, '1')).kind).toBe('contended');
+      } finally {
+        reader.close();
+      }
+    });
+
+    it('allows sibling readers while deleting renamed Windows residue', async () => {
+      const base = harness();
+      publishEpoch(base, '5');
+      const root = base.paths.coral.store.dbDir;
+      mkdirSync(join(root, '.mint-abandoned'));
+      writeFileSync(storeMintLockPath(root, 'abandoned'), '');
+      let entered = false;
+      const storage = new Proxy(base.storage, {
+        get(target, key, receiver) {
+          if (key !== 'lstat') return Reflect.get(target, key, receiver);
+          return async (path: string) => {
+            if (basename(path).startsWith('.reaping-')) {
+              acquireEpochReader(storeEpochLockPath(root, '5'), 'observe', 0)();
+              entered = true;
+            }
+            return target.lstat(path);
+          };
+        },
+      });
+      await sweepStoreEpochsPostReady({ ...base, storage }, resolvedStoreEpoch(root, '5'));
+      expect(entered).toBe(true);
+    });
+
     it('keeps moves out while writer recovery opens the inner lock', () => {
       const base = harness();
       publishEpoch(base, '1');
@@ -153,7 +204,7 @@ describe('store epoch lock-release durability barriers', () => {
     mkdirSync(residue);
     const lockPath = storeMintLockPath(dbDir, 'abandoned');
     writeFileSync(lockPath, '');
-    // Inject failure on the lease that remains held through deletion.
+    // Windows releases the parent guard after rename, POSIX the inner lease after deletion.
     lockReleaseFault.paths.add(process.platform === 'win32' ? epochGuardPath(residue) : lockPath);
 
     await expect(sweepStoreEpochsPostReady(tracked.runtime, resolvedStoreEpoch(dbDir, '5'))).resolves.toBe(

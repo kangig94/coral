@@ -7,13 +7,13 @@ import {
   type ExclusiveFileLockAttempt,
   type FileLockLease,
 } from '../../infra/fs-lock.js';
-import { STORE_LOCK_FILE_NAME } from './constants.js';
+import { EPOCH_GUARD_FILE_NAME, STORE_LOCK_FILE_NAME } from './constants.js';
 
 // Windows cannot rename a directory containing an open SQLite file. Keep the
 // mint's shared lease in the store root until the published .lock is held.
 // One stable guard covers concurrent mints and survives process crashes.
 export function epochGuardPath(directory: string): string {
-  return join(dirname(directory), '.coral-epoch-publication.lock');
+  return join(dirname(directory), EPOCH_GUARD_FILE_NAME);
 }
 
 export function createMintLease(directory: string): FileLockLease {
