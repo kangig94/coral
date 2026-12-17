@@ -40,6 +40,9 @@ export function createFailedCommitWindow(
     if (refusal === 'unresolved') {
       return { kind: 'unresolved', attempt, reason: 'Failed successor could not be durably refused.' };
     }
+    // A late failure can still have a durable successor. Reclaim the pipe
+    // only after the attempt has been refused.
+    ports.listener().relay?.activate();
     ports.waitHandover.renew();
 
     const reason = formatError(failure);

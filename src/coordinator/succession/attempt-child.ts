@@ -229,8 +229,9 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
           forwardedSends.add(transfer);
         });
       });
+      current.relay?.setServing(false);
       channelState.stopForwarding = () => {
-        current.relay?.activate();
+        if (current.relay) for (const entry of entries) entry.listener.holdConnections?.();
         for (const stop of stops) stop();
         channelState.stopForwarding = null;
       };
@@ -316,6 +317,7 @@ export async function createSuccessionAttemptChannel(
     if (message.kind !== 'connection') closeHandle(handle);
     if (message.kind === 'release-request') {
       channelState.releaseRequested = true;
+      if (channelState.stopForwarding) listener.relay?.activate();
       channelState.stopForwarding?.();
       void send({ kind: 'release-ready', attemptId }).catch(() => {});
       return;
@@ -797,6 +799,7 @@ export async function receiveSuccessionAttemptChild(
         throw new Error('Succession cannot serve an incomplete IPC claim');
       ports.time.clearTimeout(state.deadlineTimer);
       state.serving = true;
+      current.relay?.setServing(true);
       state.servingListener = current;
       state.servingResolve?.();
       for (const stop of state.stopParking.splice(0)) stop();

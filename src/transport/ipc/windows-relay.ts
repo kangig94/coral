@@ -175,9 +175,10 @@ export function runWindowsRelay(): void {
   });
 }
 
-export type RelayLease = { ticket: RelayTicket; activate: () => void; close: () => void };
+type Control = { activate: () => void; close: () => void };
+export type RelayLease = Control & { ticket: RelayTicket; setServing: (serving: boolean) => void };
 
-export function joinWindowsRelay(ticket: RelayTicket, routes: Route[]): Promise<RelayLease> {
+export function joinWindowsRelay(ticket: RelayTicket, routes: Route[], lost: () => void): Promise<Control> {
   if (!isWindowsCoordinatorPipe(ticket.lease) || !/^[0-9a-f]{64}$/u.test(ticket.secret)) {
     throw new Error('Invalid Windows relay ticket');
   }
@@ -188,7 +189,7 @@ export function joinWindowsRelay(ticket: RelayTicket, routes: Route[]): Promise<
     socket.setTimeout(deadline, () => socket.destroy());
     socket.once('close', () => {
       if (!joined) reject(new Error('Windows relay lease unavailable'));
-      else process.emit('SIGTERM');
+      else lost();
     });
     readProof(socket, (nonce) =>
       readProof(socket, (mac) => {
@@ -199,7 +200,6 @@ export function joinWindowsRelay(ticket: RelayTicket, routes: Route[]): Promise<
           socket.setTimeout(0);
           joined = true;
           resolve({
-            ticket,
             activate: () => {
               const update = Buffer.alloc(routes.length * 2);
               routes.forEach((route, i) => update.writeUInt16BE(route.port, i * 2));
@@ -240,7 +240,53 @@ export async function startWindowsRelay(
     if (!address || typeof address === 'string') throw new Error('Missing loopback listener');
     bound.push({ path, port: address.port });
   }
-  if (inherited) return joinWindowsRelay(ticket, bound);
+  // Only a serving coordinator may replace the relay. During the commit
+  // window neither contender can safely claim all public names on its own.
+  let serving = !inherited;
+  let closed = false;
+  let control: Control | undefined;
+  const lost = () => {
+    control = undefined;
+    if (closed) return;
+    if (!serving) {
+      process.emit('SIGTERM');
+      return;
+    }
+    void launchRelay(executable, ticket, bound, lost)
+      .then((replacement) => {
+        if ('kind' in replacement) {
+          if (!closed) process.emit('SIGTERM');
+        } else if (closed) replacement.close();
+        else control = replacement;
+      })
+      .catch(() => {
+        if (!closed) process.emit('SIGTERM');
+      });
+  };
+  const initial = inherited
+    ? await joinWindowsRelay(ticket, bound, lost)
+    : await launchRelay(executable, ticket, bound, lost);
+  if ('kind' in initial) return initial;
+  control = initial;
+  return {
+    ticket,
+    setServing: (value) => {
+      serving = value;
+    },
+    activate: () => control?.activate(),
+    close: () => {
+      closed = true;
+      control?.close();
+    },
+  };
+}
+
+async function launchRelay(
+  executable: string,
+  ticket: RelayTicket,
+  bound: Route[],
+  lost: () => void,
+): Promise<Control | { kind: 'incumbent'; socketPath: string }> {
   const child = spawn(process.execPath, [executable, '--windows-pipe-relay'], {
     detached: true,
     windowsHide: true,
@@ -259,7 +305,7 @@ export async function startWindowsRelay(
       child.send({ ticket, routes: bound });
     });
     if (result.kind === 'incumbent') return result;
-    return await joinWindowsRelay(ticket, bound);
+    return await joinWindowsRelay(ticket, bound, lost);
   } finally {
     if (child.connected) child.disconnect();
     child.unref();

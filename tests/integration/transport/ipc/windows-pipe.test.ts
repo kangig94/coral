@@ -72,7 +72,7 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
       }
     };
     try {
-      await expect(joinWindowsRelay({ ...relay.ticket, secret: '0'.repeat(64) }, [])).rejects.toThrow();
+      await expect(joinWindowsRelay({ ...relay.ticket, secret: '0'.repeat(64) }, [], vi.fn())).rejects.toThrow();
       const successor = await startWindowsRelay(next, executable, relay.ticket);
       if ('kind' in successor) throw new Error('Unexpected existing relay');
       try {

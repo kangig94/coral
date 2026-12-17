@@ -87,6 +87,7 @@ it.each(['same-request', 'renewed-request', 'child-hold'])(
         reconciler: () => ({ notifyObligationChange: notify }),
         setLaunchFenceActive: vi.fn(),
         waitHandover: { renew: vi.fn() },
+        listener: () => ({}),
         providerHosts: { reclaimTransferred: vi.fn() },
         storeDb: vi.fn(),
       } as unknown as SuccessionCommitPorts;

@@ -168,6 +168,9 @@ it.each(['reclaimed', 'same-build-succession'] as const)(
     f.time.tick(3_000);
     f.jump(-3_600_000);
     const adopted = vi.fn();
+    const resumeConnections = vi.fn();
+    const resumeLegacy = vi.fn();
+    const setServing = vi.fn();
     const closePause = vi.fn(() => f.launch.endSuccessionCommitWindow('attempt'));
     let complete!: (value: unknown) => void;
     const reclaim = vi.fn(
@@ -190,6 +193,11 @@ it.each(['reclaimed', 'same-build-succession'] as const)(
         incumbent: { build: null, instanceId: 'incumbent' },
         storeDb: () => ({}),
         providerHosts: { reclaimTransferred: vi.fn() },
+        listener: () => ({
+          relay: { setServing },
+          resumeConnections,
+          compatibilityListeners: [{ resumeConnections: resumeLegacy }],
+        }),
         setLaunchFenceActive: vi.fn(),
         log: vi.fn(),
         reconciler: () => ({ notifyObligationChange: vi.fn() }),
@@ -215,9 +223,15 @@ it.each(['reclaimed', 'same-build-succession'] as const)(
     f.time.tick(2_001);
     expect(f.launch.admitTopLevelLaunch()).toBe(false);
     expect(closePause).not.toHaveBeenCalled();
+    expect(resumeConnections).not.toHaveBeenCalled();
+    expect(resumeLegacy).not.toHaveBeenCalled();
     complete({ kind, generation: {}, providerOperationAdmission: {} });
     await reclaiming;
     expect(adopted).toHaveBeenCalledTimes(kind === 'reclaimed' ? 1 : 0);
+    for (const resume of [resumeConnections, resumeLegacy, setServing]) {
+      expect(resume).toHaveBeenCalledTimes(kind === 'reclaimed' ? 1 : 0);
+      if (kind === 'reclaimed') expect(resume).toHaveBeenCalledAfter(closePause);
+    }
     expect(f.launch.admitTopLevelLaunch()).toBe(kind === 'reclaimed');
   },
 );

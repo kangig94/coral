@@ -128,6 +128,8 @@ export type IpcListener = {
   readonly compatibilityListeners?: IpcListener[];
   createCompatibilityListener?(): IpcListener;
   acceptSocket?(socket: Socket, pendingFrameBase64?: string): void;
+  holdConnections?(): void;
+  resumeConnections?(): void;
   forwardConnections?(forward: (socket: Socket, pendingFrameBase64: string) => void): () => void;
   drainConnections?(): Promise<void>;
   socketPath: string | null;
@@ -1344,6 +1346,7 @@ type TrackedIpcListenerState = {
   openSockets: Set<Socket>;
   drained: Set<() => void>;
   forwardAccepted: ((socket: Socket, pendingFrameBase64: string) => void) | null;
+  held: Map<Socket, () => void> | null;
   authorityEpoch: number;
 };
 
@@ -1391,6 +1394,32 @@ function admitTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pend
 
 function acceptTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pendingFrameBase64 = ''): void {
   if (!admitTrackedSocket(state, socket, pendingFrameBase64)) return;
+  // A failed successor can return complete frames before the incumbent has
+  // reclaimed its writer. Keep them under the normal socket and byte limits.
+  if (state.held) {
+    const held = state.held;
+    const bytes = Buffer.byteLength(pendingFrameBase64, 'base64');
+    const { resources } = state;
+    resources.aggregatePendingFrameBytes += bytes;
+    const drop = () => socket.destroy();
+    const release = () => {
+      held.delete(socket);
+      resources.aggregatePendingFrameBytes -= bytes;
+      resources.sockets.delete(socket);
+      releaseTrackedSocket(state, socket);
+    };
+    socket.pause();
+    socket.once('error', drop);
+    socket.once('close', release);
+    held.set(socket, () => {
+      socket.off('close', release);
+      socket.off('error', drop);
+      release();
+      if (!socket.destroyed) acceptTrackedSocket(state, socket, pendingFrameBase64);
+    });
+    if (resources.aggregatePendingFrameBytes > resources.maxAggregatePendingFrameBytes) drop();
+    return;
+  }
   const { rpcPorts, resources, dispatchMap, firstFrameTimeoutMs, writeDrainTimeoutMs, listenerRef, pendingSockets } =
     state;
   const framer = createLineFramer();
@@ -1580,11 +1609,17 @@ function createTrackedIpcListener(
     openSockets: new Set(),
     drained: new Set(),
     forwardAccepted: null,
+    held: null,
     authorityEpoch: 0,
   };
   const acceptSocket = (socket: Socket, pendingFrameBase64 = ''): void =>
     acceptTrackedSocket(state, socket, pendingFrameBase64);
   const server = createServer({ pauseOnConnect: true }, acceptSocket);
+  const resumeConnections = () => {
+    const held = state.held;
+    state.held = null;
+    if (held) for (const resume of held.values()) resume();
+  };
 
   const listener: IpcListener = {
     server,
@@ -1592,9 +1627,14 @@ function createTrackedIpcListener(
     compatibilityListeners: [],
     createCompatibilityListener: () => createTrackedIpcListener(rpcPorts, options, resources),
     acceptSocket,
+    holdConnections: () => {
+      state.held ??= new Map();
+    },
+    resumeConnections,
     forwardConnections: (forward) => {
       state.authorityEpoch += 1;
       state.forwardAccepted = forward;
+      resumeConnections();
       for (const transfer of state.pendingSockets.values()) transfer();
       return () => {
         if (state.forwardAccepted === forward) {
