@@ -17,19 +17,21 @@ TypeScript compilation plus esbuild bundling for the current Coral runtime, with
 
 ### Windows PowerShell
 
-The Windows CI job runs the following commands under PowerShell with Node.js 26.
+Native Windows support is experimental. From a source checkout, use Node.js 26 and PowerShell to build and check the local CLI. The backend check uses an isolated home and shuts down its test processes.
 
 ```powershell
 npm ci
 npm run typecheck:tests
 npm run build
 npm run verify:store-reset-build
-npm exec -- vitest run --config vitest/default.ts tests/unit/vitest/test-runner.test.ts tests/unit/support/memory-storage.test.ts
+node scripts/check-windows-backend.mjs
 ```
+
+To try a real job with an authenticated Codex CLI, run `.\clients\build\coral-cli.cmd codex -i hi`. Use the returned ID in `.\clients\build\coral-cli.cmd jobs wait <job-id> --embed`. This uses your Codex account. The source build includes the PTY dependency for Claude TUI through `npm ci`. Installed plugins need [`@lydell/node-pty`](./configuration.md#runtime-dependencies) installed separately for TUI mode.
 
 The build runs the repository's TypeScript compiler and npm's package verifier through Node so that child processes do not need to launch Windows command shims. Git preserves the exact bytes of `clients/bridge/` even with `core.autocrlf=true`, since the release manifest hashes those bytes.
 
-Windows CI checks the build, package contents, test runner and simulated filesystem. You can run `npm test` from PowerShell to collect the full unit and invariant report. Native Windows runtime support is still in progress, so that run currently reports failures. Linux CI runs the full suite.
+[Windows CI](../.github/workflows/ci.yml) covers the build, package integrity, backend recovery, named pipes, coordinator succession, provider host transfer, plugin hooks and selected unit tests. The full `npm test` run still has Windows failures. Linux CI runs the full suite. See the [Windows validation notes](./todo/windows-native-support.ko.md) for tested hosts, remaining scenarios and the Codex sandbox issue with Microsoft Store PowerShell.
 
 ## Build Flavors
 

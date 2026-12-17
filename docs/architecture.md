@@ -27,7 +27,9 @@ This frame constrains new code: first name the truth owner, then decide whether 
 
 ## Supported Platforms
 
-Coral supports **Linux and macOS**. Windows is not supported: `socketPathForRunDir` (`infra/path/coordinator.ts`) has no named-pipe branch, and CI runs Linux only. A feature may not narrow that set to one platform — where a platform lacks a capability, the narrowing belongs at the operation that needs it, not at admission. macOS is the case that keeps this honest: a Darwin process incarnation cannot authorize a signal (`incarnationMayAuthorizeSignal`, `infra/node-process.ts`), so the signal boundary refuses and the resulting containment stays visible as a cleanup hold, while launches are still admitted. 0.10.10 shipped the opposite arrangement and refused every macOS provider host; [`darwin-signal-authority.md`](./todo/darwin-signal-authority.md) carries what is still owed there.
+Coral supports **Linux and macOS**. Native Windows support is [experimental](./build-system.md#windows-powershell). On Windows a relay owns the public named pipes and authenticates private loopback connections to the coordinator. During succession the relay switches the public routes together and drains admissions to the incumbent. Windows Job Objects contain provider processes, and process creation times distinguish reused PIDs.
+
+A feature may not narrow that set to one platform — where a platform lacks a capability, the narrowing belongs at the operation that needs it, not at admission. macOS is the case that keeps this honest: a Darwin process incarnation cannot authorize a signal (`incarnationMayAuthorizeSignal`, `infra/node-process.ts`), so the signal boundary refuses and the resulting containment stays visible as a cleanup hold, while launches are still admitted. 0.10.10 shipped the opposite arrangement and refused every macOS provider host; [`darwin-signal-authority.md`](./todo/darwin-signal-authority.md) carries what is still owed there.
 
 ## Runtime Layout
 

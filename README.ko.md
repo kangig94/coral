@@ -6,7 +6,7 @@ Coral은 CLI 중심 플러그인이며, 오케스트레이션, 세션, 토론, �
 
 ## 설치
 
-**요구사항:** Linux 또는 macOS, 그리고 Node.js 26. Node는 24 이상이면 동작할 가능성이 높지만 검증하지 않습니다. Windows는 지원하지 않습니다.
+**요구사항:** Linux 또는 macOS, 그리고 Node.js 26. Node는 24 이상이면 동작할 가능성이 높지만 검증하지 않습니다. Windows에서는 소스에서 빌드한 뒤 [PowerShell에서 실험적으로 사용할 수 있습니다](docs/build-system.md#windows-powershell).
 
 ```bash
 # Claude Code:
