@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import type * as childProcessModule from 'node:child_process';
 import type * as fsModule from 'node:fs';
 
 import { afterEach, expect, it, vi } from 'vitest';
@@ -24,7 +25,10 @@ vi.mock('#src/infra/backend-discovery.js', () => ({
 
 vi.mock('#src/infra/upgrade-intent.js', () => ({ readUpgradeIntent: vi.fn(() => ({ kind: 'absent' })) }));
 
-vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof childProcessModule>()),
+  spawn: vi.fn(),
+}));
 vi.mock('#src/infra/coordinator-log.js', () => ({
   withCoordinatorLog: vi.fn(<T>(_runDir: string, launch: (stderr: number) => T): T => launch(2)),
 }));

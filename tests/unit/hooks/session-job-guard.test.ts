@@ -24,10 +24,16 @@ import {
 } from '#tests/helpers/job-executions.js';
 
 const state = vi.hoisted(() => ({ input: {}, exec: vi.fn() }));
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...(await importOriginal<typeof ChildProcessMod>()),
-  execFileSync: state.exec,
-}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof ChildProcessMod>();
+  return {
+    ...actual,
+    execFileSync(file: string, args: string[], options: ChildProcessMod.ExecFileSyncOptions) {
+      if (file.endsWith(join('bridge', 'coral-cli'))) return state.exec(file, args, options);
+      return actual.execFileSync(file, args, options);
+    },
+  };
+});
 vi.mock('../../../clients/hooks/lib/hook-utils.mjs', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readStdin: async () => JSON.stringify(state.input),
