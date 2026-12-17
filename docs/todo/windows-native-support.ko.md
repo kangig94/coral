@@ -115,9 +115,30 @@ PowerShell에서 격리된 홈을 지정하고 `npm run build`로 만든 `node c
 
 [IPC 서버](../../src/transport/ipc/server.ts)는 명시적으로 전달된 로컬 Windows 파이프 주소에 파일 시스템의 디렉터리 생성·잔여 소켓 삭제 절차를 적용하지 않는다. 이미 사용 중인 이름이면 기존 리스너에 양보한다. [Windows 통합 테스트](../../tests/integration/transport/ipc/windows-pipe.test.ts) 3건에서 동시 바인딩, 데이터 왕복, 정상 종료와 강제 종료 뒤 재바인딩, 게시된 파일 이름만으로 파이프 소유권을 주장하는 요청 거부를 확인했다.
 
-**기본 백엔드는 아직 시작되지 않는다.** 기본 주소는 여전히 `coordinator.sock`이며 실제 진단은 `listen EACCES`, CLI 종료 코드는 69였다. 사용자별 주소 결정, 파이프 접근 제어, 원격 연결 차단과 인계 시 상대방 소유권 확인을 구현한 뒤 클라이언트와 서버의 기본 주소를 함께 전환해야 한다. 인계받은 자식의 종료 권한도 미구현이다. `inherited-startup`과 `precommit-recovery`에서 `SIGTERM` 전달을 기대한 6건이 실패한다.
+이 시점의 기본 주소는 여전히 `coordinator.sock`이라 실제 진단은 `listen EACCES`, CLI 종료 코드는 69였다. 인계받은 자식의 종료 권한도 미구현이다. `inherited-startup`과 `precommit-recovery`에서 `SIGTERM` 전달을 기대한 6건이 실패한다.
 
 Windows CI에 지정한 단위·불변조건 검사 24개 파일 294건, 인계 통합 검사 2건, 파이프 통합 검사 3건이 로컬에서 통과했다. 전체 `npm test`는 572개 파일에서 4,901건을 수집해 4,567건 통과, 315건 실패, 19건 건너뜀으로 종료했다. 처리되지 않은 오류는 6건이다. 4단계에서 통과한 4,558건을 유지했고 기존 실패 6건과 추가 검사 3건이 통과했다.
+
+### 5단계 후속 작업 — PowerShell에서 백엔드 동시 기동과 재기동
+
+**소스에서 빌드한 백엔드가 Windows에서 기동한다.** PowerShell에서 다음 명령으로 재현할 수 있다. [기동 검사](../../scripts/check-windows-backend.mjs)는 한글과 공백을 포함한 임시 홈을 만들고 현재 사용자의 Coral 홈과 분리한다. 배포본 `clients/bridge`는 바꾸지 않았다.
+
+```powershell
+npm run build
+node scripts/check-windows-backend.mjs
+```
+
+1. 두 CLI가 동시에 `backend start`를 실행한다. 양쪽이 성공하고 같은 supervisor PID, coordinator PID, 인스턴스 ID와 파이프를 관찰하는지 확인한다. 이미 기동한 뒤 같은 명령을 한 번 더 실행해 재사용을 검증한다.
+2. `backend status`에서 `Backend ok`, 실행 중인 커널, recovery와 kb의 online 상태를 확인한다. `backend shutdown` 뒤 실행 정보가 사라지고 두 프로세스가 실제로 종료될 때까지 기다린다.
+3. 홈과 저장소를 유지하고 다시 시작한다. 새 인스턴스가 같은 파이프를 사용하고 정상 상태로 돌아오는지 확인한 후 종료한다.
+
+Windows의 [기본 주소와 호환 주소](../../src/infra/path/coordinator.ts)는 사용자 SID, 실행 디렉터리와 빌드 종류로 결정한다. [파이프 바인딩](../../src/infra/windows-coordinator-pipe.ts) 직후 공개 전에 소유자를 확인하고 네트워크 로그온을 거부하며 현재 사용자만 허용하는 DACL을 적용한다. SID 조회에는 `whoami.exe`, 접근 제어에는 Windows PowerShell과 .NET을 사용한다.
+
+첫 기동 뒤 재시작하면 기존 저장소 전환 기록이 POSIX 모드 검사에서 `record_mode`로 거부됐다. [Windows 파일 접근 검사](../../src/infra/windows-private-access.ts)는 실제 소유자와 접근 규칙을 확인한다. 일반 읽기는 권한이 열린 기록을 거부한다. 저장소 조정 중에는 기존 잠금 아래에서 소유자가 일치하는 일반 파일의 권한을 복구할 수 있다. 인증 정보를 쓰기 전에 실행 디렉터리에도 소유자 전용 상속 규칙을 적용한다.
+
+로컬에서 Windows CI 대상 27개 파일 344건, 인계 통합 검사 2건, 파이프 통합 검사 5건이 통과했다. 전체 `npm test`는 572개 파일 4,901건 중 4,590건 통과, 292건 실패, 19건 건너뜀, 처리되지 않은 오류 6건이다. 직전 단계보다 23건 더 통과했다.
+
+남은 검증 범위는 릴리스 번들과 플러그인 진입점, 파이프 생성부터 DACL 적용까지의 경쟁과 인계 시 상대방 소유권 확인, supervisor 장애 복구와 자식 종료 권한, provider 실행과 작업 복구다.
 
 ## 변경 전 재현 결과 (285b8b96)
 

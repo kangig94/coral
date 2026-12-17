@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 assert.equal(process.platform, 'win32');
 const cli = fileURLToPath(new URL('../clients/build/coral-cli', import.meta.url));
@@ -31,17 +32,24 @@ function backend(command) {
   });
 }
 
-function start() {
-  backend('start');
+function current() {
   const info = JSON.parse(readFileSync(record, 'utf8'));
   assert.match(info.socketPath, /^\\\\\.\\pipe\\coral-coordinator-[a-f0-9]{64}$/u);
   assert.ok(info.instanceId && info.pid > 0 && info.supervision.parent.pid > 0);
+  return { pid: info.pid, parent: info.supervision.parent.pid, instance: info.instanceId, pipe: info.socketPath };
+}
+
+async function start() {
+  await promisify(execFile)(process.execPath, [cli, 'backend', 'start'], { env, windowsHide: true, timeout: 90000 });
+  return current();
+}
+
+function checkStatus() {
   const status = backend('status');
   assert.match(status, /Backend ok/);
   assert.match(status, /Kernel: running/);
   assert.match(status, /recovery: online/);
   assert.match(status, /kb: online/);
-  return { pid: info.pid, parent: info.supervision.parent.pid, instance: info.instanceId, pipe: info.socketPath };
 }
 
 function exited(pid) {
@@ -64,14 +72,22 @@ async function shutdown({ pid, parent }) {
 }
 
 try {
-  const first = start();
-  assert.deepEqual(start(), first);
+  // Wait for both CLIs even on failure so cleanup cannot race the other start.
+  const starts = await Promise.allSettled([start(), start()]);
+  for (const result of starts) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+  const first = current();
+  for (const result of starts) assert.deepEqual(result.value, first);
+  checkStatus();
+  assert.deepEqual(await start(), first);
   await shutdown(first);
-  const next = start();
+  const next = await start();
   assert.notEqual(next.instance, first.instance);
   assert.equal(next.pipe, first.pipe);
+  checkStatus();
   await shutdown(next);
-  console.log('Verified Windows backend startup, reuse, shutdown and same-home restart.');
+  console.log('Verified concurrent Windows backend startup, reuse, shutdown and same-home restart.');
 } finally {
   if (existsSync(record)) {
     const info = JSON.parse(readFileSync(record, 'utf8'));
