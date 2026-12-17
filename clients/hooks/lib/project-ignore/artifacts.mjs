@@ -108,18 +108,17 @@ export function compareSnapshot(path, snapshot) {
 
 export function fsyncParent(path, { missingParentIsSynced = false } = {}) {
   let fd;
-  let windowsDirectory = false;
   try {
-    fd = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
-    windowsDirectory = process.platform === 'win32' && fstatSync(fd).isDirectory();
+    // Match src/infra/sync-open-flags.ts. FlushFileBuffers needs write access.
+    const access = process.platform === 'win32' ? constants.O_RDWR : constants.O_RDONLY;
+    fd = openSync(dirname(path), access | constants.O_DIRECTORY);
     fsyncSync(fd);
     return { state: 'synced', reasons: [] };
   } catch (error) {
     if (missingParentIsSynced && (isMissing(error) || error?.code === 'ENOTDIR')) {
       return { state: 'synced', reasons: [] };
     }
-    return UNSUPPORTED_DIRECTORY_SYNC_CODES.has(error?.code) ||
-      (windowsDirectory && error?.syscall === 'fsync' && error.code === 'EPERM')
+    return UNSUPPORTED_DIRECTORY_SYNC_CODES.has(error?.code)
       ? { state: 'unsupported', reasons: ['durability-sync-unsupported'] }
       : { state: 'failed', reasons: ['durability-sync-failed'] };
   } finally {

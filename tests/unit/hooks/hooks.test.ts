@@ -61,7 +61,7 @@ describe.runIf(process.platform === 'win32')('Windows project-ignore ownership',
     return { lock, ignore, run };
   }
 
-  it('refuses a competing owner and reconciles the retained publication marker on retry', () => {
+  it('refuses a competing owner and flushes the publication and its parent on retry', () => {
     const { lock, ignore, run } = setup();
     const db = new DatabaseSync(toNamespacedPath(lock));
     try {
@@ -72,14 +72,13 @@ describe.runIf(process.platform === 'win32')('Windows project-ignore ownership',
       db.close();
     }
     const first = run();
+    expect(first.status, first.stderr).toBe(0);
     expect(JSON.parse(first.stdout)).toMatchObject({
-      status: 'partial',
-      artifacts: { rootIgnoreRetraction: { state: 'published', durability: { state: 'unsupported' } } },
+      status: 'complete',
+      artifacts: { rootIgnoreRetraction: { state: 'published', durability: { state: 'synced' } } },
     });
     expect(readFileSync(ignore, 'utf8')).toBe('dist/\n');
-    expect(JSON.parse(run().stdout)).toMatchObject({
-      artifacts: { durabilityReconciliation: { reasons: ['durability-sync-unsupported-discharged'] } },
-    });
+    expect(readdirSync(join(dirname(lock), 'project-ignore'))).toEqual([]);
     expect(run().status).toBe(0);
   });
 

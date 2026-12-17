@@ -83,11 +83,11 @@ export function recordPendingDurability(marker) {
     fd = undefined;
     renameSync(marker.stagingPath, marker.path);
     created = true;
-    // Windows can flush the marker file but not its directory. Keep the marker
-    // and report unsupported publication durability for the next reconciliation.
-    const { state } = fsyncParent(marker.path);
-    const ok = state === 'synced' || (process.platform === 'win32' && state === 'unsupported');
-    result = { ok, created, residue: 'none' };
+    if (fsyncParent(marker.path).state !== 'synced') {
+      result = { ok: false, created, residue: 'none' };
+    } else {
+      result = { ok: true, created, residue: 'none' };
+    }
   } catch {
     result = { ok: false, created, residue: 'none' };
   } finally {
