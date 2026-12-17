@@ -24,9 +24,13 @@ jobs:
   windows-build:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: windows-latest
-    # Allow for serial process-loss, succession and live host transfer tests
-    # on hosted runners as well as the build and hook suite.
-    timeout-minutes: 30
+    # Keep each real-process scenario serial on its own runner. A backend
+    # failure must not hide independent provider and hook test results.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [backend, providers, transfer, hooks]
+    timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
@@ -37,25 +41,34 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm run typecheck:tests
+      - if: matrix.suite == 'backend'
+        run: npm run typecheck:tests
       - run: npm run build
-      - run: npm run verify:store-reset-build
-      - name: Check concurrent startup and restart on Windows
-        run: |
-          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-          Write-Host "Default token owner is user: $($identity.Owner -eq $identity.User)"
-          node scripts/check-windows-backend.mjs
-      - run: node scripts/check-windows-backend.mjs --supervisor-loss
-      - run: node scripts/check-windows-backend.mjs --relay-loss
-      - run: npm run test:capacity
-      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
-      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/windows-succession.test.ts
-      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/provider-proxy/windows-job.test.ts tests/integration/provider-proxy/windows-wrapper.test.ts
-      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-placement.test.ts
-      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts
+      - if: matrix.suite == 'backend'
+        run: npm run verify:store-reset-build
+      - if: matrix.suite == 'backend'
+        run: node scripts/check-windows-backend.mjs
+      - if: matrix.suite == 'backend'
+        run: node scripts/check-windows-backend.mjs --supervisor-loss
+      - if: matrix.suite == 'backend'
+        run: node scripts/check-windows-backend.mjs --relay-loss
+      - if: matrix.suite == 'backend'
+        run: npm run test:capacity
+      - if: matrix.suite == 'backend'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
+      - if: matrix.suite == 'backend'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/windows-succession.test.ts
+      - if: matrix.suite == 'providers'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/provider-proxy/windows-job.test.ts tests/integration/provider-proxy/windows-wrapper.test.ts
+      - if: matrix.suite == 'providers'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-placement.test.ts
+      - if: matrix.suite == 'transfer'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts
       - name: Check plugin hooks on Windows
+        if: matrix.suite == 'hooks'
         run: npm exec -- vitest run --config vitest/default.ts tests/unit/hooks/ --maxWorkers=4
       - name: Check test runner, native paths and simulated jobs on Windows
+        if: matrix.suite == 'hooks'
         run: >-
           npm exec -- vitest run --config vitest/default.ts
           tests/unit/vitest/test-runner.test.ts
