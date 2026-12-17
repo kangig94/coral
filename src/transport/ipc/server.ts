@@ -1356,7 +1356,7 @@ type TrackedIpcListenerState = {
   openSockets: Set<Socket>;
   drained: Set<() => void>;
   forwardAccepted: ((socket: Socket, pendingFrameBase64: string) => void) | null;
-  held: Map<Socket, () => Promise<void>> | null;
+  held: { released: boolean; sockets: Map<Socket, () => Promise<void>> } | null;
   authorityEpoch: number;
 };
 
@@ -1368,9 +1368,14 @@ function releaseTrackedSocket(state: TrackedIpcListenerState, socket: Socket): v
   }
 }
 
-function admitTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pendingFrameBase64: string): boolean {
+function admitTrackedSocket(
+  state: TrackedIpcListenerState,
+  socket: Socket,
+  pendingFrameBase64: string,
+  collected: boolean,
+): boolean {
   const { rpcPorts, resources, writeDrainTimeoutMs } = state;
-  if (state.forwardAccepted !== null && !state.held) {
+  if (state.forwardAccepted !== null && (!state.held || collected)) {
     if (stopHandleReads(socket)) {
       socket.pause();
       const pending = Buffer.concat([Buffer.from(pendingFrameBase64, 'base64'), takeBufferedBytes(socket)]);
@@ -1407,15 +1412,15 @@ function acceptTrackedSocket(
   socket: Socket,
   pendingFrameBase64 = '',
   frameDeadline = performance.now() + state.firstFrameTimeoutMs,
+  collected = false,
 ): void {
-  if (!admitTrackedSocket(state, socket, pendingFrameBase64)) return;
+  if (!admitTrackedSocket(state, socket, pendingFrameBase64, collected)) return;
   // Preserve the incumbent's partial frames under the normal socket and
   // byte limits until either writer reclaim or committed handover.
-  if (state.held) {
+  if (state.held && !collected) {
     const held = state.held;
     let bytes = 0;
     let complete = false;
-    let released = false;
     const parts: Buffer[] = [];
     const { resources } = state;
     const drop = () => socket.destroy();
@@ -1428,20 +1433,20 @@ function acceptTrackedSocket(
     const release = () => {
       timers.clearTimeout(timer);
       socket.off('data', collect);
-      held.delete(socket);
+      held.sockets.delete(socket);
       finish();
       resources.aggregatePendingFrameBytes -= bytes;
       resources.sockets.delete(socket);
       releaseTrackedSocket(state, socket);
     };
     const resume = () => {
-      released = true;
       if (!complete && state.forwardAccepted) return finished;
       socket.pause();
       socket.off('close', release);
       socket.off('error', drop);
       release();
-      if (!socket.destroyed) acceptTrackedSocket(state, socket, Buffer.concat(parts).toString('base64'), frameDeadline);
+      if (!socket.destroyed)
+        acceptTrackedSocket(state, socket, Buffer.concat(parts).toString('base64'), frameDeadline, true);
       return finished;
     };
     // A read already submitted on Windows may consume the rest of a
@@ -1463,11 +1468,11 @@ function acceptTrackedSocket(
       complete = true;
       socket.pause();
       timers.clearTimeout(timer);
-      if (released) void resume();
+      if (held.released) void resume();
     };
     socket.once('error', drop);
     socket.once('close', release);
-    held.set(socket, resume);
+    held.sockets.set(socket, resume);
     if (pendingFrameBase64) collect(Buffer.from(pendingFrameBase64, 'base64'));
     if (!complete && !socket.destroyed) {
       socket.on('data', collect);
@@ -1680,12 +1685,17 @@ function createTrackedIpcListener(
   const acceptSocket = (socket: Socket, pendingFrameBase64 = ''): void =>
     acceptTrackedSocket(state, socket, pendingFrameBase64);
   const server = createServer({ pauseOnConnect: true }, acceptSocket);
-  let resumed = Promise.resolve();
-  const resumeConnections = () => {
+  const resumeConnections = async () => {
     const held = state.held;
-    state.held = null;
-    if (held) resumed = Promise.all(Array.from(held.values(), (resume) => resume())).then(() => {});
-    return resumed;
+    if (!held) return;
+    // Authentication on the old port may finish after the first release.
+    // Keep collecting complete frames until this listener retires. Reclaim
+    // returns to ordinary dispatch without waiting for a partial frame.
+    if (!state.forwardAccepted) state.held = null;
+    held.released = true;
+    while (held.sockets.size) {
+      await Promise.all(Array.from(held.sockets.values(), (resume) => resume()));
+    }
   };
 
   const listener: IpcListener = {
@@ -1695,7 +1705,7 @@ function createTrackedIpcListener(
     createCompatibilityListener: () => createTrackedIpcListener(rpcPorts, options, resources),
     acceptSocket,
     holdConnections: () => {
-      state.held ??= new Map();
+      state.held ??= { released: false, sockets: new Map() };
     },
     resumeConnections,
     forwardConnections: (forward) => {

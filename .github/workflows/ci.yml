@@ -76,6 +76,7 @@ jobs:
           tests/unit/coordinator/services/recovery/custody-reconciliation.test.ts
           tests/unit/transport/canonical-work-dir.test.ts
           tests/unit/transport/ipc/ensure.test.ts
+          tests/unit/transport/ipc/draining-recovery.test.ts
           tests/unit/coordinator/live/durable-transport.test.ts
           tests/unit/jobs/shell/launch-quiesce.test.ts
           tests/unit/provider-proxy/guardian-outbound-schema.test.ts
