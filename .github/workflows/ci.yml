@@ -38,6 +38,7 @@ jobs:
       - run: npm run typecheck:tests
       - run: npm run build
       - run: npm run verify:store-reset-build
+      - run: node scripts/check-windows-backend.mjs
       - run: npm run test:capacity
       - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
       - name: Check test runner, native paths and simulated jobs on Windows
@@ -50,6 +51,8 @@ jobs:
           tests/unit/infra/fs-lock.test.ts
           tests/unit/infra/child-env.test.ts
           tests/unit/infra/coordinator-launch.test.ts
+          tests/unit/coordinator/discovery.test.ts
+          tests/unit/store/active-store-selection.test.ts
           tests/unit/infra/windows-process-incarnation.test.ts
           tests/unit/infra/upgrade-intent.test.ts
           tests/unit/store/epoch-publication.test.ts
@@ -62,6 +65,7 @@ jobs:
           tests/unit/coordinator/live/durable-transport-observer.test.ts
           tests/unit/coordinator/services/recovery/custody-reconciliation.test.ts
           tests/unit/transport/canonical-work-dir.test.ts
+          tests/unit/transport/ipc/ensure.test.ts
           tests/unit/coordinator/live/durable-transport.test.ts
           tests/unit/jobs/shell/launch-quiesce.test.ts
           tests/unit/provider-proxy/guardian-outbound-schema.test.ts
