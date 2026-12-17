@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -73,6 +73,41 @@ type TransferWorld = Readonly<{
   env: Record<string, string>;
 }>;
 
+// A native entry point exercises the same executable resolution as a Windows install.
+// Inherit the JSON-RPC streams and keep the extra child alive until the gated turn exits.
+function installCodexFixture(bin: string): void {
+  const fixture = join(process.cwd(), 'tests', 'fixtures', 'transfer-codex-appserver.cjs');
+  if (process.platform !== 'win32') {
+    copyFileSync(fixture, join(bin, 'codex'));
+    chmodSync(join(bin, 'codex'), 0o755);
+    return;
+  }
+  const source = join(bin, 'codex.cs');
+  writeFileSync(
+    source,
+    `using System;
+using System.Diagnostics;
+class Codex {
+  static int Main(string[] args) {
+    if (args.Length == 0 || args[0] != "app-server") return 1;
+    var info = new ProcessStartInfo(@"${process.execPath}", @"""${fixture}"" app-server" +
+      (Array.IndexOf(args, "--help") >= 0 ? " --help" : ""));
+    info.UseShellExecute = false;
+    using (var server = Process.Start(info)) {
+      server.WaitForExit();
+      return server.ExitCode;
+    }
+  }
+}`,
+    'utf8',
+  );
+  execFileSync(
+    join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    ['/nologo', '/codepage:65001', '/target:exe', '/out:' + join(bin, 'codex.exe'), source],
+    { windowsHide: true },
+  );
+}
+
 function createTransferWorld(): TransferWorld {
   const home = mkdtempSync(join(tmpdir(), 'coral-host-transfer-home-'));
   const projectRoot = mkdtempSync(join(tmpdir(), 'coral-host-transfer-work-'));
@@ -87,8 +122,7 @@ function createTransferWorld(): TransferWorld {
     join(home, '.codex', 'auth.json'),
     JSON.stringify({ tokens: { access_token: 'fake-access-token', account_id: 'fake-account-id' } }),
   );
-  copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'transfer-codex-appserver.cjs'), join(binDir, 'codex'));
-  chmodSync(join(binDir, 'codex'), 0o755);
+  installCodexFixture(binDir);
   const prompt = join(projectRoot, 'prompt.txt');
   writeFileSync(prompt, 'Keep working while the coordinator is replaced.');
   return {
@@ -97,7 +131,16 @@ function createTransferWorld(): TransferWorld {
     prompt,
     state,
     env: {
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      PATH:
+        process.platform === 'win32'
+          ? [
+              binDir,
+              dirname(process.execPath),
+              join(process.env.SystemRoot!, 'System32'),
+              join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0'),
+            ].join(delimiter)
+          : `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+      ...(process.platform === 'win32' ? { USERPROFILE: home } : {}),
       CODEX_HOME: join(home, '.codex'),
       CLAUDE_CONFIG_DIR: join(home, '.claude'),
     },
@@ -112,7 +155,8 @@ function startCli(fixture: PluginFixture, world: TransferWorld, args: string[]) 
     CORAL_SESSION_ID: _sessionId,
     ...topLevelEnv
   } = process.env;
-  const child = spawn('node', [join(fixture.root, 'bridge', 'coral-cli'), ...args], {
+  const child = spawn(process.execPath, [join(fixture.root, 'bridge', 'coral-cli'), ...args], {
+    windowsHide: true,
     cwd: world.projectRoot,
     env: { ...topLevelEnv, HOME: world.home, TMPDIR: world.home, ...world.env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -202,13 +246,14 @@ async function startProxiedJob(world: TransferWorld): Promise<
     incumbentPid: number;
     jobId: string;
     hosts: readonly { pid: number; incarnation: ProcessIncarnation }[];
+    server: { pid: number; incarnation: ProcessIncarnation };
     waiter: ReturnType<typeof startCli>;
   }>
 > {
   const oldFixture = createPluginFixture(roots, {
     flavor: 'prod',
     version: '0.0.1',
-    backend: 'succession-interposition',
+    ...(process.platform === 'win32' ? {} : { backend: 'succession-interposition' as const }),
     accepts: 'bundled',
   });
   const old = spawnCoordinator({
@@ -230,10 +275,12 @@ async function startProxiedJob(world: TransferWorld): Promise<
   const hosts = recordHostProcesses(capsule);
   const codexPid = Number(readFileSync(join(world.state, 'job-running'), 'utf8'));
   const codexIncarnation = await observedIncarnation(codexPid);
-  if (codexIncarnation !== null) hostProcesses.push({ pid: codexPid, incarnation: codexIncarnation });
+  if (codexIncarnation === null) throw new Error('Test server exited before transfer.');
+  const server = { pid: codexPid, incarnation: codexIncarnation };
+  hostProcesses.push(server);
   const waiter = startCli(oldFixture, world, ['jobs', 'wait', jobId, '--verbose']);
   await waitForCondition(() => waiter.stdout().includes('before-transfer'), 60_000);
-  return { oldFixture, old, incumbentPid: incumbent.pid, jobId, hosts, waiter };
+  return { oldFixture, old, incumbentPid: incumbent.pid, jobId, hosts, waiter, server };
 }
 
 /** Launches a newer compatible build as contender and waits until it serves as the old build's successor. */
@@ -243,7 +290,7 @@ async function upgradeTo(
 ): Promise<Readonly<{ newerFixture: PluginFixture; acceptedOwners: readonly string[] }>> {
   const newerFixture = createPluginFixture(roots, {
     flavor: 'prod',
-    backend: 'succession-interposition',
+    ...(process.platform === 'win32' ? {} : { backend: 'succession-interposition' as const }),
     accepts: 'bundled',
   });
   const contender = spawnCoordinator({
@@ -307,7 +354,7 @@ describe('real-process provider host transfer', () => {
   it('transfers a live host to a compatible build at once and keeps its job through startup recovery', async () => {
     assertBuildArtifactsAvailable();
     const world = createTransferWorld();
-    const { oldFixture, incumbentPid, jobId, hosts, waiter } = await startProxiedJob(world);
+    const { oldFixture, incumbentPid, jobId, hosts, waiter, server } = await startProxiedJob(world);
 
     expect(existsSync(join(world.home, '.coral', 'gen2', 'builds'))).toBe(false);
 
@@ -319,6 +366,8 @@ describe('real-process provider host transfer', () => {
     // The host kept running under the same processes and its own build; only the controller changed.
     expect(hostsAlive(hosts)).toBe(true);
     await capsuleNamesController(world.home, newerFixture);
+    expect(hostsAlive([server])).toBe(true);
+    expect(Number(readFileSync(join(world.state, 'job-running'), 'utf8'))).toBe(server.pid);
     expect(readOnlyCapsule(world.home)?.capsule.buildSetId).toBe(buildSetIdOf(oldFixture));
 
     writeFileSync(join(world.state, 'emit-after-transfer'), 'emit');
@@ -335,5 +384,9 @@ describe('real-process provider host transfer', () => {
     ).toContain('done');
     expect(hostsAlive(hosts)).toBe(true);
     expect(existsSync(join(world.home, '.coral', 'gen2', 'builds'))).toBe(false);
+    if (process.platform === 'win32') {
+      await runCli(newerFixture, world, ['backend', 'shutdown']);
+      await waitForCondition(() => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'), 70_000);
+    }
   }, 240_000);
 });
