@@ -39,6 +39,7 @@ jobs:
       - run: npm run build
       - run: npm run verify:store-reset-build
       - run: npm run test:capacity
+      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
       - name: Check test runner, native paths and simulated jobs on Windows
         run: >-
           npm exec -- vitest run --config vitest/default.ts

@@ -535,7 +535,11 @@ async function bindSocketAtAddress(
   address: string | PublishedIpcSocketAddress,
 ): Promise<BindSocketResult> {
   const socketPath = typeof address === 'string' ? address : address.socketPath;
-  if (typeof address === 'string') {
+  const localPipe = process.platform === 'win32' && /^\\\\[.?]\\pipe\\/iu.test(socketPath);
+  if (localPipe) {
+    // A published filename grants no authority over the Windows pipe namespace.
+    if (typeof address !== 'string') throw new Error('Cannot claim a named pipe from a published socket filename');
+  } else if (typeof address === 'string') {
     prepareSocketParent(socketPath);
   } else {
     assertPublishedSocketAddress(address);
@@ -559,6 +563,9 @@ async function bindSocketAtAddress(
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') {
       throw error;
     }
+    // Windows releases the name when the last pipe handle closes. Never try
+    // to unlink it or create a stale-socket lock in the device namespace.
+    if (localPipe) return { kind: 'incumbent', reason: 'live-listener' };
   }
 
   const releaseLock = await acquireDirectoryLock(staleSocketClearLockDir(socketPath));
