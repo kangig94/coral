@@ -48,6 +48,11 @@ jobs:
           tests/unit/infra/fs-lock.test.ts
           tests/unit/infra/upgrade-intent.test.ts
           tests/unit/store/epoch-publication.test.ts
+          tests/unit/store/epoch-directory-lock.test.ts
+          tests/unit/store/epoch-lock-release-barrier.test.ts
+          tests/unit/store/superseded-epoch-protection.test.ts
+          tests/unit/store/post-ready-sweep.test.ts
+          tests/unit/store/protected-residue-lineage.test.ts
           tests/unit/coordinator/live/admission.test.ts
           tests/unit/coordinator/live/durable-transport-observer.test.ts
           tests/unit/transport/canonical-work-dir.test.ts

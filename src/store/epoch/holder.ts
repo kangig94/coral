@@ -1,7 +1,8 @@
+import { acquireEpochReader } from './directory-lock.js';
 import { attemptExclusiveEpochLockSync } from './mint-lock.js';
 import type { RecoveryObservation } from '../../recovery/phase-observation.js';
 import { type Runtime } from '../../runtime/ports.js';
-import { type FileLockLease, acquireSharedFileLockSync } from '../../infra/fs-lock.js';
+import type { FileLockLease } from '../../infra/fs-lock.js';
 import { type SuccessionWriterEntitlement } from '../succession-writer-generation.js';
 import { type Database } from '../db.js';
 import { observeStorePath } from '../path-observation.js';
@@ -62,7 +63,7 @@ export function acquireStoreEpochReadLock(
   resolved: ResolvedStoreEpoch,
   busyTimeoutMs = 5_000,
 ): FileLockLease | null {
-  const lease = acquireSharedFileLockSync(storeEpochLockPath(resolved.storeRoot, resolved.epoch), busyTimeoutMs);
+  const lease = acquireEpochReader(storeEpochLockPath(resolved.storeRoot, resolved.epoch), 'read', busyTimeoutMs);
   const observation = observeStoreEpoch(runtime.storage, resolved.storeRoot, `epoch-${resolved.epoch}`);
   if (observation?.proof.kind === 'proven') return lease;
   lease();

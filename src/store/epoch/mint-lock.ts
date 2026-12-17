@@ -12,14 +12,14 @@ import { STORE_LOCK_FILE_NAME } from './constants.js';
 // Windows cannot rename a directory containing an open SQLite file. Keep the
 // mint's shared lease in the store root until the published .lock is held.
 // One stable guard covers concurrent mints and survives process crashes.
-function mintGuard(directory: string): string {
+export function epochGuardPath(directory: string): string {
   return join(dirname(directory), '.coral-epoch-publication.lock');
 }
 
 export function createMintLease(directory: string): FileLockLease {
   const path = join(directory, STORE_LOCK_FILE_NAME);
   if (process.platform !== 'win32') return createSharedFileLockSync(path);
-  const release = createSharedFileLockSync(mintGuard(directory));
+  const release = createSharedFileLockSync(epochGuardPath(directory));
   try {
     createSharedFileLockSync(path)();
     return release;
@@ -41,35 +41,40 @@ export function transferMintLease(directory: string, release: FileLockLease): Fi
   }
 }
 
-function probePublication(path: string): Exclude<ExclusiveFileLockAttempt, { kind: 'acquired' | 'malformed' }> | null {
+export function attemptEpochGuard(path: string): Exclude<ExclusiveFileLockAttempt, { kind: 'malformed' }> {
   const guard = attemptExclusiveFileLockSync(path);
-  if (guard.kind === 'unobservable' && thrownErrnoCode(guard.cause) === 'ENOENT') return null;
-  if (guard.kind === 'acquired') {
-    try {
-      guard.lease();
-      return null;
-    } catch (cause) {
-      return { kind: 'unobservable', cause };
-    }
-  }
   // A malformed guard says nothing about the epoch and cannot authorize removal.
   return guard.kind === 'malformed'
     ? { kind: 'unobservable', cause: new Error('Malformed store epoch publication guard.') }
     : guard;
 }
 
+function existingGuard(path: string) {
+  const guard = attemptEpochGuard(path);
+  return guard.kind === 'unobservable' && thrownErrnoCode(guard.cause) === 'ENOENT' ? null : guard;
+}
+
 /** An exclusive .lock alone cannot prove absence while a mint is changing names. */
 export function attemptExclusiveEpochLockSync(path: string, busyTimeoutMs = 0): ExclusiveFileLockAttempt {
   if (process.platform !== 'win32') return attemptExclusiveFileLockSync(path, busyTimeoutMs);
-  // Avoid opening a file in a moving directory. Recheck under .lock in case
-  // publication started between probes. Never wait while the publisher needs .lock.
-  const guard = mintGuard(dirname(path));
-  const blocked = probePublication(guard);
-  if (blocked !== null) return blocked;
+  // Keep the parent locked until the inner lease pins the directory. Otherwise
+  // an exclusive observer could open .lock between a mover's drain and rename.
+  const parent = epochGuardPath(dirname(path));
+  let guard = existingGuard(parent);
+  if (guard && guard.kind !== 'acquired') return guard;
   const epoch = attemptExclusiveFileLockSync(path, busyTimeoutMs);
-  if (epoch.kind !== 'acquired') return epoch;
-  const raced = probePublication(guard);
-  if (raced === null) return epoch;
-  epoch.lease();
-  return raced;
+  // Older stores may have acquired their first guard while .lock was opening.
+  if (!guard && epoch.kind === 'acquired') guard = existingGuard(parent);
+  if (!guard) return epoch;
+  if (guard.kind !== 'acquired') {
+    if (epoch.kind === 'acquired') epoch.lease();
+    return guard;
+  }
+  try {
+    guard.lease();
+    return epoch;
+  } catch (cause) {
+    if (epoch.kind === 'acquired') epoch.lease();
+    return { kind: 'unobservable', cause };
+  }
 }

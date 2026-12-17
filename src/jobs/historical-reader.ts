@@ -1,3 +1,4 @@
+import { acquireEpochReader } from '../store/epoch/directory-lock.js';
 import { backendLog } from '../infra/backend-log.js';
 import {
   epochHoldDirectory,
@@ -19,7 +20,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
-import { acquireSharedFileLockNoRepairSync, createSharedFileLockSync } from '../infra/fs-lock.js';
 import type { SqliteDatabasePort, SqliteStatementPort, StoragePort } from '../infra/port-types.js';
 import { isAbsolute, normalize, resolve } from 'node:path';
 import type { Runtime } from '../runtime/ports.js';
@@ -1107,7 +1107,7 @@ function openHistoricalSeedSource(
     const guard = storage.lstatSync(lockPath, { bigint: true });
     if (!guard.isFile() || guard.nlink !== 1n) throw new Error('Source lock is malformed.');
   }
-  resources.releaseLock = createSharedFileLockSync(lockPath);
+  resources.releaseLock = acquireEpochReader(lockPath, 'create');
   verifyHistoricalIdentity(source, epochKey, addressedEpoch);
   const db = storage.openSqliteDatabaseSync(addressedEpoch.path, { readOnly: true });
   resources.db = db;
@@ -1412,7 +1412,7 @@ export function readHistoricalSource(
     const epoch = resolveHistoricalAddress(source, epochKey);
     if (observeHistoricalPath(source, epochKey, epoch) === 'absent')
       return { kind: 'unreadable', disposition: 'retired', retired: true };
-    release = acquireSharedFileLockNoRepairSync(join(dirname(epoch.path), STORE_LOCK_FILE_NAME));
+    release = acquireEpochReader(join(dirname(epoch.path), STORE_LOCK_FILE_NAME), 'observe');
     verifyHistoricalIdentity(source, epochKey, epoch);
     const stamp = sourceReadStamp(source.storage, epoch.path);
     db = source.storage.openSqliteDatabaseSync(epoch.path, { readOnly: true });
@@ -1564,7 +1564,7 @@ function acquireHistoricalRefreshGuard(
   }
   // A contended guard must defer rather than block the sweep.
   try {
-    return { kind: 'acquired', release: createSharedFileLockSync(lockPath, 0) };
+    return { kind: 'acquired', release: acquireEpochReader(lockPath, 'create', 0) };
   } catch (error) {
     if (error instanceof Error && 'errcode' in error && error.errcode === SQLITE_BUSY_ERRCODE)
       return { kind: 'contended' };

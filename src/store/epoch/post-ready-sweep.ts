@@ -1,4 +1,4 @@
-import { attemptExclusiveEpochLockSync } from './mint-lock.js';
+import { attemptEpochMove } from './directory-lock.js';
 import type { RecoveryObservation } from '../../recovery/phase-observation.js';
 import { sameEpoch } from './identity.js';
 import { removeTreeNoFollowSync } from '../../infra/remove-tree.js';
@@ -70,7 +70,7 @@ async function removeWhileExclusivelyLockedAsync(
   lockPath: string,
   targetPath: string,
 ): Promise<LockedRemoval> {
-  const attempt = attemptExclusiveEpochLockSync(lockPath);
+  const attempt = attemptEpochMove(lockPath);
   if (attempt.kind === 'malformed') return removeAfterReapingRenameAsync(runtime, dbDir, targetPath);
   if (attempt.kind === 'unobservable') {
     auditSweepFailure(lockPath, attempt.cause);
@@ -120,7 +120,7 @@ async function retainUnmarkedReapingDirectory(
   if (lock.kind === 'unobservable') return 'unobservable';
   let release: FileLockLease | undefined;
   if (lock.kind === 'proven') {
-    const attempt = attemptExclusiveEpochLockSync(lockPath);
+    const attempt = attemptEpochMove(lockPath);
     if (attempt.kind === 'contended') return 'locked';
     if (attempt.kind === 'malformed') return 'unobservable';
     if (attempt.kind === 'unobservable') {

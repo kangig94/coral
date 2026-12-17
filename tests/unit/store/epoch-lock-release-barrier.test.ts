@@ -9,14 +9,20 @@ import type { Runtime } from '#src/runtime/ports.js';
 import { createRealRuntime } from '#src/runtime/real.js';
 import { currentCoralStoreFormat } from '#src/store-format.js';
 import { openTestStoreDatabase } from '#tests/helpers/store-db.js';
+import { epochGuardPath } from '#src/store/epoch/mint-lock.js';
+import { acquireEpochReader, attemptEpochMove, tryAcquireWriterRecoveryLock } from '#src/store/epoch/directory-lock.js';
 
-const lockReleaseFault = vi.hoisted(() => ({ paths: new Set<string>() }));
+const lockReleaseFault = vi.hoisted(() => ({
+  paths: new Set<string>(),
+  beforeOpen: new Map<string, () => void>(),
+}));
 
 vi.mock('#src/infra/fs-lock.js', async (importOriginal) => {
   const actual = await importOriginal<typeof FsLockMod>();
   return {
     ...actual,
     attemptExclusiveFileLockSync: (path: string) => {
+      lockReleaseFault.beforeOpen.get(path)?.();
       const attempt = actual.attemptExclusiveFileLockSync(path);
       if (attempt.kind !== 'acquired' || !lockReleaseFault.paths.has(path)) return attempt;
       return {
@@ -101,10 +107,41 @@ function trackingRootSync(runtime: Runtime): { runtime: Runtime; syncs: () => nu
 
 afterEach(() => {
   lockReleaseFault.paths.clear();
+  lockReleaseFault.beforeOpen.clear();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe('store epoch lock-release durability barriers', () => {
+  if (process.platform === 'win32') {
+    it('keeps moves out while writer recovery opens the inner lock', () => {
+      const base = harness();
+      publishEpoch(base, '1');
+      const root = base.paths.coral.store.dbDir;
+      const path = storeEpochLockPath(root, '1');
+      writeFileSync(epochGuardPath(epochDirectory(root, '1')), '');
+      const beforeOpen = vi.fn(() => {
+        lockReleaseFault.beforeOpen.delete(path);
+        const move = attemptEpochMove(path);
+        if (move.kind === 'acquired') move.lease();
+        expect(move.kind).toBe('contended');
+      });
+      lockReleaseFault.beforeOpen.set(path, beforeOpen);
+      const release = tryAcquireWriterRecoveryLock(path);
+      release?.();
+      expect(release).not.toBeNull();
+      expect(beforeOpen).toHaveBeenCalledOnce();
+    });
+
+    it('refuses to move when the inner lease cannot close and releases the parent guard', () => {
+      const base = harness();
+      publishEpoch(base, '1');
+      const path = storeEpochLockPath(base.paths.coral.store.dbDir, '1');
+      lockReleaseFault.paths.add(path);
+      expect(attemptEpochMove(path)).toMatchObject({ kind: 'unobservable' });
+      acquireEpochReader(path, 'observe')();
+    });
+  }
+
   it('syncs a post-ready residue removal when its lock release throws', async () => {
     const base = harness();
     publishEpoch(base, '1');
@@ -116,7 +153,8 @@ describe('store epoch lock-release durability barriers', () => {
     mkdirSync(residue);
     const lockPath = storeMintLockPath(dbDir, 'abandoned');
     writeFileSync(lockPath, '');
-    lockReleaseFault.paths.add(lockPath);
+    // Inject failure on the lease that remains held through deletion.
+    lockReleaseFault.paths.add(process.platform === 'win32' ? epochGuardPath(residue) : lockPath);
 
     await expect(sweepStoreEpochsPostReady(tracked.runtime, resolvedStoreEpoch(dbDir, '5'))).resolves.toBe(
       'lock-release-failed',

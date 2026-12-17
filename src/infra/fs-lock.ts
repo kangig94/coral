@@ -155,6 +155,15 @@ export function createSharedFileLockSync(path: string, busyTimeoutMs = 5_000): F
   return openSharedFileLockSync(path, false, busyTimeoutMs);
 }
 
+/** Initialize a SQLite lock file without recreating a parent that may have moved. */
+export function ensureFileLockInExistingDirectory(path: string): void {
+  try {
+    writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (!isAlreadyExistsError(error)) throw error;
+  }
+}
+
 export function acquireSharedFileLockSync(path: string, busyTimeoutMs = 5_000): FileLockLease {
   return openSharedFileLockSync(path, true, busyTimeoutMs);
 }
