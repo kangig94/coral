@@ -24,7 +24,9 @@ jobs:
   windows-build:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: windows-latest
-    timeout-minutes: 15
+    # Allow for serial process-loss, succession and live host transfer tests
+    # on hosted runners as well as the build and hook suite.
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
