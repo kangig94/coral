@@ -36,6 +36,10 @@ it.runIf(process.platform === 'win32')(
     assertProviderHostPlatformSupported('win32');
     const root = mkdtempSync(join(tmpdir(), 'coral 로컬 '));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    vi.stubEnv('TEST_PARENT_ONLY', 'private');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const runtime = createRealRuntime('prod', { baseDir: join(root, '.coral') });
     const ticket = recordChildRoleCustodyIntent({
       runDir: root,
@@ -68,14 +72,25 @@ it.runIf(process.platform === 'win32')(
       generation: 1,
       options: {
         provider: 'test',
-        // Local placement runs the wrapper under the provider's filtered environment.
-        exactEnv: filterEnvironmentValues(process.env as Record<string, string>, EXECUTION_ENV_ALLOWLIST, 'win32'),
+        // The wrapper must keep its own environment out of the filtered provider.
+        exactEnv: {
+          ...filterEnvironmentValues(process.env as Record<string, string>, EXECUTION_ENV_ALLOWLIST, 'win32'),
+          CORAL_TEST_PROVIDER_ONLY: '한글',
+          coral_custody_epoch: 'must not leak',
+        },
         command: process.execPath,
         cwd: root,
         custodyTicket: JSON.stringify(ticket),
         args: [
           '-e',
-          startDescendant +
+          `
+          const assert = require('node:assert/strict');
+          assert.equal(process.env.TEST_PARENT_ONLY, undefined);
+          assert.equal(process.env.CORAL_TEST_PROVIDER_ONLY, '한글');
+          assert.equal(process.env.CORAL_CUSTODY_PROCESS_TICKET, undefined);
+          assert.equal(process.env.CORAL_CUSTODY_EPOCH, undefined);
+          ` +
+            startDescendant +
             `
         require('node:readline').createInterface({input:process.stdin}).on('line', line => {
           const {id} = JSON.parse(line);

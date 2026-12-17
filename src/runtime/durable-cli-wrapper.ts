@@ -828,6 +828,14 @@ async function runWrapper(payloadPath: string | undefined): Promise<void> {
   childStdin.end();
 }
 
+const wrapperOnlyKeys = new Set([
+  CUSTODY_PROCESS_TICKET_ENV,
+  'CORAL_CUSTODY_EPOCH',
+  'CORAL_CUSTODY_EPOCH_KEY',
+  'CORAL_FAILURE_DOMAIN',
+  'CORAL_FAILURE_DOMAIN_ROOT',
+]);
+
 function runProviderHost(command: string | undefined, args: string[], windowsLocal: boolean): void {
   const value = process.env[CUSTODY_PROCESS_TICKET_ENV];
   if (value === undefined) throw new Error('Provider host wrapper requires a custody ticket.');
@@ -844,13 +852,13 @@ function runProviderHost(command: string | undefined, args: string[], windowsLoc
         },
       );
   };
-  const spawnProvider = (providerCommand: string): void => {
+  const spawnProvider = (providerCommand: string, env: NodeJS.ProcessEnv = process.env): void => {
     let child: ReturnType<typeof spawn>;
     try {
-      const launch = resolveProviderLaunch(providerCommand, args.slice(0, -1), process.env, statSync);
+      const launch = resolveProviderLaunch(providerCommand, args.slice(0, -1), env, statSync);
       child = spawn(launch.command, launch.args, {
         stdio: 'inherit',
-        env: process.env,
+        env,
         shell: false,
         windowsHide: true,
       });
@@ -922,6 +930,22 @@ function runProviderHost(command: string | undefined, args: string[], windowsLoc
     if (payloadEntered || windowsLocal) {
       if (!process.connected || process.send === undefined)
         throw new Error('Provider host placement channel is unavailable.');
+      if (windowsLocal) {
+        process.once('message', (message) => {
+          const launch = z
+            .object({
+              kind: z.literal('launch-windows-provider'),
+              env: z.record(z.string(), z.string()).nullable(),
+            })
+            .safeParse(message);
+          if (!launch.success || !process.connected) return publishAbsent(1);
+          const env = launch.data.env ?? process.env;
+          for (const key of Object.keys(env)) {
+            if (wrapperOnlyKeys.has(key.toUpperCase())) delete env[key];
+          }
+          spawnProvider(command, env);
+        });
+      }
       process.send(
         providerHostObservationSchema.parse({ kind: 'provider-host-placed', processToken: ticket.processToken }),
         (error) => {
@@ -929,7 +953,7 @@ function runProviderHost(command: string | undefined, args: string[], windowsLoc
             publishAbsent(1);
             return;
           }
-          spawnProvider(command);
+          if (!windowsLocal) spawnProvider(command);
         },
       );
     } else spawnProvider(command);

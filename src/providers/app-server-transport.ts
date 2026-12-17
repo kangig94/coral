@@ -793,9 +793,13 @@ async function spawnProviderServerProcess(
       custodyProcessArgument(custody.processToken),
     ],
     cwd: options.cwd === '' ? undefined : options.cwd,
-    ...(options.exactEnv
+    // A local Windows wrapper needs the daemon's environment to bind its Job
+    // Object. Give the provider its own environment over IPC after verification.
+    ...(options.exactEnv && !windowsLocal
       ? { env: { ...options.exactEnv, [CUSTODY_PROCESS_TICKET_ENV]: custody.ticket } }
-      : { envAdditions: { ...options.extraEnv, [CUSTODY_PROCESS_TICKET_ENV]: custody.ticket } }),
+      : {
+          envAdditions: { ...(options.exactEnv ? {} : options.extraEnv), [CUSTODY_PROCESS_TICKET_ENV]: custody.ticket },
+        }),
     ...(params.detached === undefined ? {} : { detached: params.detached && !windowsLocal }),
   });
   const processGroupCleanup =
@@ -1081,6 +1085,12 @@ async function establishDetachedProviderServerIdentity(
   const containmentIdentity = Object.freeze({ pid: entry.pid, incarnation, processGroupId: entry.pid });
   try {
     assertRecordedContainmentIdentity(containmentIdentity);
+    if (windowsPlacement) {
+      if (!entry.child.send) throw new Error('Windows provider launch channel is unavailable.');
+      entry.child.send({ kind: 'launch-windows-provider', env: options.exactEnv ?? null }, (error) => {
+        if (error) acceptProviderServerKill(entry.processSettlement, runtime);
+      });
+    }
   } catch (error: unknown) {
     return settleFailedProviderServerSpawn(
       entry.processSettlement,

@@ -130,26 +130,13 @@ function createJob(secret: string, proxy: RecordedProcessIdentity) {
   const root = process.env.SystemRoot;
   if (!root || !/^[a-z]:[\\/]/iu.test(root)) throw new Error('Cannot locate Windows System32.');
   const name = 'Local\\coral-provider-' + sha256Hex(JSON.stringify([secret, identity(proxy)]));
-  const psHome = win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0');
-  const powershell = win32.join(psHome, 'powershell.exe');
+  const powershell = win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   function run(action: 'bind' | 'inspect' | 'terminate', env: NodeJS.ProcessEnv = {}) {
     return execFileSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-      // Add-Type needs the system modules and .NET compiler even when a local
-      // provider's environment omits the profile and PowerShell module paths.
-      env: {
-        SystemRoot: root,
-        windir: root,
-        PSModulePath: win32.join(psHome, 'Modules'),
-        TEMP: process.env.TEMP,
-        TMP: process.env.TMP,
-        ...env,
-        CORAL_JOB_ACTION: action,
-        CORAL_JOB_NAME: name,
-      },
+      env: { ...process.env, ...env, CORAL_JOB_ACTION: action, CORAL_JOB_NAME: name },
       encoding: 'utf8',
       windowsHide: true,
-      // Allow a cold compiler start at bind without slowing down teardown retries.
-      timeout: action === 'bind' ? 10_000 : 5_000,
+      timeout: 5000,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   }
