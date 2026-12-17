@@ -47,6 +47,8 @@ jobs:
           tests/unit/runtime/durable-storage.test.ts
           tests/unit/jobs/terminal/artifact.test.ts
           tests/unit/infra/fs-lock.test.ts
+          tests/unit/infra/child-env.test.ts
+          tests/unit/infra/coordinator-launch.test.ts
           tests/unit/infra/windows-process-incarnation.test.ts
           tests/unit/infra/upgrade-intent.test.ts
           tests/unit/store/epoch-publication.test.ts

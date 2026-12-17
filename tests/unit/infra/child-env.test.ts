@@ -1,4 +1,7 @@
+import { execSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('node:child_process', { spy: true });
 
 vi.mock('#src/infra/backend-log.js', () => ({
   backendLog: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), raw: vi.fn() },
@@ -22,6 +25,13 @@ function fillUntilOverBudget(env: Record<string, string>, prefix: string, valueS
     env[k] = v;
     size += k.length + 1 + v.length + 1;
   }
+}
+
+if (process.platform === 'win32') {
+  it('resolves the Windows environment budget without spawning a POSIX probe', () => {
+    expect(envBudgetBytes()).toBe(Math.floor(2 * 1024 * 1024 * 0.8));
+    expect(execSync).not.toHaveBeenCalled();
+  });
 }
 
 describe('buildChildEnv', () => {
