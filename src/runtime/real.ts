@@ -890,9 +890,8 @@ function spawnDurableWrapper(
   },
 ): { wrapper: ReturnType<typeof spawnChild>; startTime: string } {
   if (capturedEnv.platform === 'win32') {
-    throw new Error(
-      'Durable CLI launch is unsupported on Windows because Coral cannot observe or terminate a POSIX process group there.',
-    );
+    if (!storage.setPrivateModeSync) throw new Error('Cannot secure the Windows durable job directory.');
+    storage.setPrivateModeSync(options.jobDir, 0o700);
   }
   const envPath = join(options.jobDir, ENV_RECORD_FILE);
   const launchPayloadPath = join(options.jobDir, LAUNCH_PAYLOAD_FILE);
@@ -929,6 +928,7 @@ function spawnDurableWrapper(
     ],
     {
       detached: true,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: wrapperEnv,
     },

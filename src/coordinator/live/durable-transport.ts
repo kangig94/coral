@@ -209,6 +209,7 @@ async function resolveDurableProcessContainment(
         {
           failureDomain: leaf.failureDomain,
           maxRecordedRoots: 1,
+          terminateWindowsWrapper: runtime.process.terminateWindowsProcess,
           clock,
           process: runtime.process,
           platform: runtime.env.platform() as NodeJS.Platform,

@@ -61,6 +61,7 @@ jobs:
           tests/unit/provider-proxy/handoff-capsule.test.ts
           tests/unit/support/memory-storage.test.ts
           tests/unit/runtime/durable-storage.test.ts
+          tests/unit/runtime/runtime.test.ts
           tests/unit/runtime/supervisor-loss.test.ts
           tests/unit/runtime/succession-attempt.test.ts
           tests/unit/jobs/terminal/artifact.test.ts

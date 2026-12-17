@@ -21,12 +21,13 @@ import {
 } from '../infra/process-supervision.js';
 import { providerHostObservationSchema } from '../infra/provider-host-observation.js';
 import { createRealTimePort } from '../infra/time.js';
-import { resolveProviderLaunch } from '../infra/windows-shell.js';
+import { resolveProviderLaunch, windowsCommandName } from '../infra/windows-shell.js';
 import { bindWindowsWrapperJob } from '../infra/windows-provider-job.js';
 
 const GROUP_FINALIZER_MODE = '--finalize-group';
 const PROVIDER_HOST_MODE = '--provider-host';
 const WINDOWS_PROVIDER_HOST_MODE = '--windows-provider-host';
+const WINDOWS_PAYLOAD_MODE = '--windows-payload';
 const GROUP_OBSERVATION_INTERVAL_MS = 50;
 const GROUP_OBSERVATION_TIMEOUT_MS = 1_000;
 const GROUP_FINALIZER_RETRY_DELAYS_MS = [250, 500, 1_000] as const;
@@ -621,12 +622,46 @@ function closeDurableWrapperOutputFiles(stdoutFd: number, stderrFd: number): voi
   }
 }
 
+// Spawn an inert root first. A provider can fork or exit before a Windows
+// incarnation probe completes, so it must never run until the root is bound.
+function waitForWindowsPayload(): void {
+  if (process.platform !== 'win32' || !process.connected) throw new Error('Missing Windows payload channel.');
+  process.once('message', (message) => {
+    const payload = z
+      .object({
+        command: z.string(),
+        args: z.array(z.string()),
+        cwd: z.string().nullable(),
+        env: z.record(z.string(), z.string()),
+        prompt: z.string(),
+      })
+      .parse(message);
+    const child = spawn(payload.command, payload.args, {
+      cwd: payload.cwd ?? undefined,
+      env: payload.env,
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'inherit', 'inherit'],
+    });
+    child.stdin.on('error', () => undefined);
+    child.once('spawn', () => {
+      process.send?.('started', () => {
+        if (process.connected) process.disconnect();
+      });
+      child.stdin.end(payload.prompt);
+    });
+    child.once('error', (error) => {
+      process.stderr.write(`${error.message}\n`);
+      if (process.connected) process.disconnect();
+      process.exitCode = 1;
+    });
+    child.once('exit', (code) => {
+      process.exitCode = code ?? 1;
+    });
+  });
+}
+
 async function runWrapper(payloadPath: string | undefined): Promise<void> {
-  if (process.platform === 'win32') {
-    throw new Error(
-      'Durable CLI launch is unsupported on Windows because Coral cannot observe or terminate a POSIX process group there.',
-    );
-  }
   if (payloadPath === undefined) throw new Error('Durable wrapper requires a launch payload path.');
   bindDurableWrapperCustodyTicket();
   const launch = parseLaunchPayload(payloadPath);
@@ -699,14 +734,24 @@ async function runWrapper(payloadPath: string | undefined): Promise<void> {
   delete process.env.CORAL_FAILURE_DOMAIN_ROOT;
   delete env.CORAL_FAILURE_DOMAIN;
   delete env.CORAL_FAILURE_DOMAIN_ROOT;
-  child = spawn(launch.command, launch.args, {
-    stdio: ['pipe', stdoutFd, stderrFd],
-    cwd: launch.cwd ?? undefined,
-    env,
-  });
+  const windowsLaunch =
+    process.platform === 'win32'
+      ? resolveProviderLaunch(windowsCommandName(launch.command), launch.args, env, statSync)
+      : null;
+  child = windowsLaunch
+    ? spawn(process.execPath, [fileURLToPath(import.meta.url), WINDOWS_PAYLOAD_MODE], {
+        // Keep provider environment (including NODE_OPTIONS) out of the unbound root.
+        env: { SystemRoot: process.env.SystemRoot },
+        stdio: ['ignore', stdoutFd, stderrFd, 'ipc'],
+        windowsHide: true,
+      })
+    : spawn(launch.command, launch.args, {
+        stdio: ['pipe', stdoutFd, stderrFd],
+        cwd: launch.cwd ?? undefined,
+        env,
+      });
   const childPid = child.pid;
-  const childStdin = child.stdin;
-  if (childPid === undefined || childStdin === null) {
+  if (childPid === undefined) {
     throw new Error('Durable wrapper could not obtain its child process handle.');
   }
 
@@ -728,6 +773,42 @@ async function runWrapper(payloadPath: string | undefined): Promise<void> {
           pid: childPid,
           incarnation: childIncarnation,
         };
+  const publishRuntime = (): void => {
+    process.stdout.write(JSON.stringify({ type: 'runtime', runtimeRecord, leaderIncarnation, childRoot }) + '\n');
+  };
+  if (windowsLaunch) {
+    const runner = child;
+    try {
+      if (!leaderIncarnation || !childRoot) throw new Error('Could not identify the Windows durable process tree.');
+      const job = bindWindowsWrapperJob({ pid: process.pid, incarnation: leaderIncarnation }, childRoot);
+      runner.once('message', (message) => {
+        if (message === 'started') publishRuntime();
+      });
+      runner.once('close', (code, signal) => {
+        const settle = (): void => {
+          const observation = job.observe();
+          if (observation.kind === 'absent') {
+            closeOutputFiles();
+            writeControlExit({ code, signal, wrapperExitCode: 0 });
+            return;
+          }
+          if (observation.kind === 'populated') job.kill();
+          setTimeout(settle, RETAINED_GROUP_TERMINATION_INTERVAL_MS);
+        };
+        settle();
+      });
+      runner.send({ ...windowsLaunch, cwd: launch.cwd, env, prompt: launch.prompt }, (error) => {
+        if (error) runner.kill();
+      });
+    } catch (error) {
+      runner.kill();
+      closeOutputFiles();
+      throw error;
+    }
+    return;
+  }
+  const childStdin = child.stdin;
+  if (childStdin === null) throw new Error('Durable wrapper could not obtain child stdin.');
   let childCompletionSettled = false;
   const settleChildCompletion = (exit: PendingExit): void => {
     if (childCompletionSettled) return;
@@ -741,7 +822,7 @@ async function runWrapper(payloadPath: string | undefined): Promise<void> {
     settleChildCompletion({ code: null, signal: null, wrapperExitCode: 1 });
   });
   childStdin.on('error', () => undefined);
-  process.stdout.write(JSON.stringify({ type: 'runtime', runtimeRecord, leaderIncarnation, childRoot }) + '\n');
+  publishRuntime();
 
   if (launch.prompt) childStdin.write(launch.prompt);
   childStdin.end();
@@ -862,6 +943,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   const [modeOrPayloadPath, processGroupIdArgument, exitArgument] = process.argv.slice(2);
   if (modeOrPayloadPath === GROUP_FINALIZER_MODE) {
     runGroupFinalizer(processGroupIdArgument, exitArgument);
+  } else if (modeOrPayloadPath === WINDOWS_PAYLOAD_MODE) {
+    waitForWindowsPayload();
   } else if (modeOrPayloadPath === PROVIDER_HOST_MODE || modeOrPayloadPath === WINDOWS_PROVIDER_HOST_MODE) {
     runProviderHost(processGroupIdArgument, process.argv.slice(4), modeOrPayloadPath === WINDOWS_PROVIDER_HOST_MODE);
   } else {

@@ -162,7 +162,7 @@ describe('createRealRuntime', () => {
     const jobDir = join(rootDir, 'job-1');
     runtime.storage.mkdirSync(jobDir, { recursive: true });
     // This test must run in a process fork because worker threads cannot set the process umask.
-    const originalUmask = process.umask(0o022);
+    const originalUmask = process.platform === 'win32' ? undefined : process.umask(0o022);
 
     try {
       const durable = await requireLaunched(
@@ -193,13 +193,12 @@ describe('createRealRuntime', () => {
       expect(existsSync(join(jobDir, 'exit.json'))).toBe(false);
       expect(runtime.storage.readFileSync(durable.stdoutPath, 'utf-8')).toContain('step-one');
       expect(runtime.storage.readFileSync(durable.stderrPath, 'utf-8')).toContain('warn');
-      expect({
-        env: runtime.storage.statSync(join(jobDir, 'env.json'), { bigint: true }).mode & 0o777n,
-        stdout: runtime.storage.statSync(durable.stdoutPath, { bigint: true }).mode & 0o777n,
-        stderr: runtime.storage.statSync(durable.stderrPath, { bigint: true }).mode & 0o777n,
-      }).toEqual({ env: 0o600n, stdout: 0o600n, stderr: 0o600n });
+      for (const path of [join(jobDir, 'env.json'), durable.stdoutPath, durable.stderrPath]) {
+        if (process.platform === 'win32') expect(runtime.storage.hasPrivateFileAccessSync?.(path)).toBe(true);
+        else expect(runtime.storage.statSync(path, { bigint: true }).mode & 0o777n).toBe(0o600n);
+      }
     } finally {
-      process.umask(originalUmask);
+      if (originalUmask !== undefined) process.umask(originalUmask);
     }
   });
 
@@ -303,10 +302,8 @@ describe('createRealRuntime', () => {
       const runtime = createMockedRuntime('prod');
 
       expect(runtime.storage.writeAtomicDurableSync(statePath, '{}')).toBe(false);
-      expect(openSyncMock).toHaveBeenCalledWith(
-        expect.stringMatching(new RegExp(`^${statePath.replaceAll('.', '\\.')}\\.stage-`)),
-        'wx',
-      );
+      expect(openSyncMock).toHaveBeenCalledWith(expect.any(String), 'wx');
+      expect(String(openSyncMock.mock.calls[0]?.[0]).startsWith(`${statePath}.stage-`)).toBe(true);
     } finally {
       vi.doUnmock('node:fs');
       vi.resetModules();
