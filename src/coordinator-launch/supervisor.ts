@@ -175,8 +175,6 @@ function answerRecoveryChallenge(session: NamespaceSupervision, message: unknown
   if (
     !replacement ||
     owner.lost ||
-    !record.hasAuthority(owner.current) ||
-    !isRecoverySourceParent() ||
     typeof message !== 'object' ||
     message === null ||
     !('kind' in message) ||
@@ -184,7 +182,9 @@ function answerRecoveryChallenge(session: NamespaceSupervision, message: unknown
     !('challenge' in message) ||
     message.challenge !== recoveryChallenge ||
     !('id' in message) ||
-    !Number.isSafeInteger(message.id)
+    !Number.isSafeInteger(message.id) ||
+    !record.hasAuthority(owner.current) ||
+    !isRecoverySourceParent()
   )
     return;
   process.send?.({

@@ -47,6 +47,8 @@ type ReplacementSupervisorAttempt = {
   outstanding: number | null;
   launchedIncarnation: ProcessIncarnation | null;
   holdId: string;
+  holdObservation: string | null;
+  nextHoldProbeAt: number;
   retirementAt: number | null;
   termDeliveredAt: number | null;
   killSent: boolean;
@@ -145,21 +147,29 @@ function finishReplacementAttempt(attempt: ReplacementSupervisorAttempt, error: 
   if (error !== null) retryReplacementSupervisor(attempt.control, error);
 }
 
-function replacementHold(attempt: ReplacementSupervisorAttempt, held: boolean): void {
+function replacementHold(
+  attempt: ReplacementSupervisorAttempt,
+  held: boolean,
+  observed?: ProcessIncarnation | null,
+): void {
   const pid = attempt.supervisor.pid;
   const incarnation = attempt.launchedIncarnation ?? 'unavailable';
   if (pid === undefined) return;
   const launchId = attempt.holdId;
   try {
+    const observation = held ? ((observed === undefined ? probeProcessIncarnation(pid) : observed) ?? 'unknown') : null;
+    if (attempt.holdObservation === observation) return;
     updateLaunchStatus(attempt.control.runDir, (status) => ({
       ...status,
-      signalHolds: held
-        ? [
-            ...status.signalHolds.filter((entry) => entry.launchId !== launchId),
-            { launchId, pid, incarnation, observation: probeProcessIncarnation(pid) ?? 'unknown' },
-          ]
-        : status.signalHolds.filter((entry) => entry.launchId !== launchId),
+      signalHolds:
+        observation !== null
+          ? [
+              ...status.signalHolds.filter((entry) => entry.launchId !== launchId),
+              { launchId, pid, incarnation, observation },
+            ]
+          : status.signalHolds.filter((entry) => entry.launchId !== launchId),
     }));
+    attempt.holdObservation = observation;
   } catch (error: unknown) {
     attempt.control.onError(new Error(`Replacement supervisor signal status could not be written: ${String(error)}`));
   }
@@ -187,6 +197,20 @@ function pollReplacementRetirement(attempt: ReplacementSupervisorAttempt): void 
     }
   }
   if (attempt.retirementAt === null) return;
+  // An accepted non-Linux supervisor cannot be signalled by PID. Avoid a
+  // synchronous identity probe and an identical status write on every tick.
+  if (attempt.accepted && process.platform !== 'linux') {
+    if (now < attempt.nextHoldProbeAt) return;
+    attempt.nextHoldProbeAt = now + SENTINEL_TIMING.graceMs;
+    if (supervisor.connected) {
+      attempt.outstanding = ++attempt.sequence;
+      supervisor.send(
+        { kind: 'coral-recovery-challenge', challenge: attempt.challenge, id: attempt.outstanding },
+        () => undefined,
+      );
+      if (attempt.retirementAt === null) return;
+    }
+  }
   const observed = probeProcessIncarnation(supervisor.pid);
   if (
     (attempt.accepted && process.platform !== 'linux') ||
@@ -194,7 +218,7 @@ function pollReplacementRetirement(attempt: ReplacementSupervisorAttempt): void 
     attempt.launchedIncarnation === null ||
     observed !== attempt.launchedIncarnation
   ) {
-    replacementHold(attempt, true);
+    replacementHold(attempt, true, observed);
     return;
   }
   const killDue = attempt.termDeliveredAt !== null && now - attempt.termDeliveredAt >= SENTINEL_TIMING.graceMs;
@@ -215,7 +239,7 @@ function pollReplacementRetirement(attempt: ReplacementSupervisorAttempt): void 
     }
     if (sent) attempt.termDeliveredAt = now;
   }
-  replacementHold(attempt, !sent);
+  replacementHold(attempt, !sent, observed);
 }
 
 function receiveReplacementMessage(attempt: ReplacementSupervisorAttempt, message: unknown): void {
@@ -253,6 +277,7 @@ function receiveReplacementMessage(attempt: ReplacementSupervisorAttempt, messag
     attempt.lastAnswer = performance.now();
     attempt.outstanding = null;
     attempt.retirementAt = null;
+    attempt.nextHoldProbeAt = 0;
     replacementHold(attempt, false);
     if ('normalized' in message && message.normalized === true) finishReplacementAttempt(attempt, null);
   } else if (
@@ -355,6 +380,7 @@ function launchReplacementSupervisor(control: ReplacementSupervisorControl): voi
       spawn(process.execPath, [join(root, 'bridge', 'coral-sentinel.cjs'), join(root, 'bridge', 'coral-backend.cjs')], {
         cwd: control.runDir,
         detached: true,
+        windowsHide: true,
         stdio: ['ignore', 'ignore', stderr, 'ipc'],
         env: {
           ...control.env,
@@ -382,6 +408,8 @@ function launchReplacementSupervisor(control: ReplacementSupervisorControl): voi
     outstanding: null,
     launchedIncarnation,
     holdId: `replacement:${supervisor.pid ?? 'unavailable'}:${launchedIncarnation ?? challenge}`,
+    holdObservation: null,
+    nextHoldProbeAt: 0,
     retirementAt: null,
     termDeliveredAt: null,
     killSent: false,
@@ -503,6 +531,7 @@ export async function resumeLegacyUpgradeObservation(
       spawn(process.execPath, [join(bundleDir, 'coral-sentinel.cjs'), join(bundleDir, 'coral-backend.cjs')], {
         cwd: runDir,
         detached: true,
+        windowsHide: true,
         stdio: ['ignore', 'ignore', stderr, 'ipc'],
         env: { ...process.env, CORAL_SENTINEL_RUN_DIR: runDir, CORAL_OBSERVATION_CHALLENGE: challenge },
       }),

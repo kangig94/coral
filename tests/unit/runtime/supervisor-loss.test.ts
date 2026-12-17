@@ -18,6 +18,7 @@ import { probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/nod
 import type * as nodeProcessModule from '#src/infra/node-process.js';
 import { startReplacementSupervisor } from '#src/runtime/supervisor-loss.js';
 import { createRealRuntime } from '#src/runtime/real.js';
+import { SENTINEL_TIMING } from '#src/infra/sentinel-timing.js';
 
 vi.mock('#src/infra/backend-discovery.js', () => ({
   readDiscoveryRecordDisposition: vi.fn(() => ({ kind: 'missing' })),
@@ -145,6 +146,50 @@ it('refuses nominee retirement while fresh identity is unknown', async () => {
     rmSync(runDir, { recursive: true, force: true });
   }
 });
+
+it.runIf(process.platform === 'win32')(
+  'limits probes for a silent replacement and clears the hold when it answers',
+  async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const runDir = mkdtempSync(join(tmpdir(), 'coral-silent-replacement-'));
+    const replacement = Object.assign(new EventEmitter(), {
+      pid: 999_995,
+      connected: true,
+      exitCode: null,
+      signalCode: null,
+      send: vi.fn(),
+      kill: vi.fn(),
+      unref: vi.fn(),
+    });
+    vi.mocked(spawn).mockReturnValue(replacement as unknown as ChildProcess);
+    vi.mocked(probeProcessIncarnation).mockReturnValue('replacement' as ProcessIncarnation);
+    try {
+      startReplacementSupervisor(
+        '/fixture',
+        runDir,
+        { buildSetId: 'build' } as StrictBundleManifest,
+        vi.fn(),
+        vi.fn(),
+        createRealRuntime('prod', { baseDir: runDir }),
+      );
+      const challenge = vi.mocked(spawn).mock.calls.at(-1)?.[2]?.env?.CORAL_RECOVERY_CHALLENGE;
+      replacement.emit('message', { kind: 'coral-recovery-owned', challenge });
+      vi.mocked(probeProcessIncarnation).mockClear();
+      await vi.advanceTimersByTimeAsync(SENTINEL_TIMING.lapseMs + 5 * SENTINEL_TIMING.challengeMs);
+      expect(probeProcessIncarnation).toHaveBeenCalledExactlyOnceWith(replacement.pid);
+      expect(currentLaunchStatus(runDir)?.signalHolds).toContainEqual(
+        expect.objectContaining({ pid: replacement.pid }),
+      );
+      expect(replacement.kill).not.toHaveBeenCalled();
+      const ping = replacement.send.mock.calls.at(-1)?.[0];
+      expect(ping).toMatchObject({ kind: 'coral-recovery-challenge', challenge });
+      replacement.emit('message', { ...ping, kind: 'coral-recovery-answer' });
+      expect(currentLaunchStatus(runDir)?.signalHolds).toEqual([]);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  },
+);
 
 it('retries repair after source identity recovers while the accepted replacement remains responsive', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
