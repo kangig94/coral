@@ -87,8 +87,25 @@ async function start() {
   return current();
 }
 
-function checkStatus() {
-  const status = backend('status');
+async function checkStatus() {
+  // The two startup CLIs may exit before the coordinator's next reconciliation
+  // tick. Only wait for that explicit, temporary hold on a healthy backend.
+  let status;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      status = backend('status');
+      break;
+    } catch (error) {
+      if (
+        attempt >= 3 ||
+        error.status !== 75 ||
+        !error.stdout?.startsWith('Backend ok') ||
+        !error.stdout.includes('Coordinator reconciliation will retire this selection within 1s')
+      ) throw error;
+      console.log('Waiting for the coordinator to retire an absent startup owner.');
+      await delay(1000);
+    }
+  }
   assert.match(status, /Backend ok/);
   assert.match(status, /Kernel: running/);
   assert.match(status, /recovery: online/);
@@ -158,7 +175,7 @@ async function replaceRelay(first) {
     if (existsSync(first.pipe)) {
       const replacement = relayPid(first, false);
       assert.notEqual(replacement, original);
-      checkStatus();
+      await checkStatus();
       assert.deepEqual(current(), first);
       return replacement;
     }
@@ -233,7 +250,7 @@ async function waitForSupervisor(first, supervision, incarnation, previous) {
           entry.supervisor.pid !== previous,
       );
       if (evidence && !exited(evidence.supervisor.pid)) {
-        checkStatus();
+        await checkStatus();
         assert.deepEqual(current(), first);
         return evidence.supervisor.pid;
       }
@@ -251,7 +268,7 @@ try {
   }
   const first = current();
   for (const result of starts) assert.deepEqual(result.value, first);
-  checkStatus();
+  await checkStatus();
   assert.deepEqual(await start(), first);
   const replacement = testRelay ? await replaceRelay(first) : null;
   const parent = testLoss ? await replaceSupervisor(first) : first.parent;
@@ -270,7 +287,7 @@ try {
   const next = await start();
   assert.notEqual(next.instance, first.instance);
   assert.equal(next.pipe, first.pipe);
-  checkStatus();
+  await checkStatus();
   await shutdown(next);
   console.log('Verified concurrent Windows backend startup, reuse, shutdown and same-home restart.');
   if (testHang)
