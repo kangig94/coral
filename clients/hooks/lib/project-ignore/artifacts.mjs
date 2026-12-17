@@ -108,15 +108,18 @@ export function compareSnapshot(path, snapshot) {
 
 export function fsyncParent(path, { missingParentIsSynced = false } = {}) {
   let fd;
+  let windowsDirectory = false;
   try {
     fd = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
+    windowsDirectory = process.platform === 'win32' && fstatSync(fd).isDirectory();
     fsyncSync(fd);
     return { state: 'synced', reasons: [] };
   } catch (error) {
     if (missingParentIsSynced && (isMissing(error) || error?.code === 'ENOTDIR')) {
       return { state: 'synced', reasons: [] };
     }
-    return UNSUPPORTED_DIRECTORY_SYNC_CODES.has(error?.code)
+    return UNSUPPORTED_DIRECTORY_SYNC_CODES.has(error?.code) ||
+      (windowsDirectory && error?.syscall === 'fsync' && error.code === 'EPERM')
       ? { state: 'unsupported', reasons: ['durability-sync-unsupported'] }
       : { state: 'failed', reasons: ['durability-sync-failed'] };
   } finally {

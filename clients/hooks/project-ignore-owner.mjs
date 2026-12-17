@@ -9,8 +9,13 @@ import {
   LOCK_UNAVAILABLE_EXIT_CODE,
   LOCK_WRAPPER_BUDGET_MS,
   openMaintenanceLock,
+  withWindowsMaintenanceLock,
 } from './lib/project-ignore/arena.mjs';
-import { projectIgnoreContextRefusal, resolveProjectContext } from './lib/project-ignore/index.mjs';
+import {
+  projectIgnoreContextRefusal,
+  resolveProjectContext,
+  runLockedMaintenance,
+} from './lib/project-ignore/index.mjs';
 import { emitProjectIgnoreResult } from './lib/project-ignore/notices.mjs';
 
 const PROJECT_IGNORE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'project-ignore.mjs');
@@ -36,7 +41,7 @@ function parseArgs(argv) {
 }
 
 const request = parseArgs(process.argv.slice(2));
-if (!request || typeof process.execve !== 'function') {
+if (!request || (process.platform !== 'win32' && typeof process.execve !== 'function')) {
   process.exit(LOCK_UNAVAILABLE_EXIT_CODE);
 }
 
@@ -63,6 +68,13 @@ if (contextRefusal) {
   process.exit(1);
 }
 if (process.hrtime.bigint() > ownerDeadlineNs) process.exit(LOCK_UNAVAILABLE_EXIT_CODE);
+
+if (process.platform === 'win32') {
+  const exitCode = withWindowsMaintenanceLock(ownerDeadlineNs, () =>
+    runLockedMaintenance(projectContext, request.createSymlink, contextProbeDeadlineNs),
+  );
+  process.exit(exitCode);
+}
 
 try {
   // `process.execve` preserves only standard descriptors, so fd 0 carries the validated lock inode into flock.

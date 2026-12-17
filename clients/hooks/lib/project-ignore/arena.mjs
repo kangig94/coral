@@ -11,7 +11,7 @@ import {
   realpathSync,
   rmSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep, toNamespacedPath } from 'node:path';
 
 import { buildFlavor, coralStateRoot } from '../hook-utils.mjs';
 import { isMissing } from './artifacts.mjs';
@@ -127,6 +127,7 @@ export function openMaintenanceLock() {
     try {
       const named = lstatSync(lockPath);
       if (named.isSymbolicLink() || !named.isFile()) return null;
+      if (process.platform === 'win32' && (named.nlink !== 1 || named.size !== 0)) return null;
       chmodSync(lockPath, 0o600);
     } catch (error) {
       if (error?.code !== 'ENOENT') return null;
@@ -157,6 +158,44 @@ export function openMaintenanceLock() {
       } catch {}
     }
     return null;
+  }
+}
+
+// Windows releases SQLite's file locks when this owner exits, even on a hook timeout.
+// Keep maintenance in this process so it can never outlive the lock.
+export function withWindowsMaintenanceLock(deadlineNs, maintain) {
+  const fd = openMaintenanceLock();
+  if (fd === null) return LOCK_UNAVAILABLE_EXIT_CODE;
+  let db;
+  try {
+    const path = maintenanceLockPath();
+    const opened = fstatSync(fd, { bigint: true });
+    if (opened.nlink !== 1n || opened.size !== 0n) return LOCK_UNAVAILABLE_EXIT_CODE;
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    db = new DatabaseSync(toNamespacedPath(path), { timeout: 0 });
+    db.exec('BEGIN EXCLUSIVE');
+    const named = lstatSync(path, { bigint: true });
+    if (
+      !named.isFile() ||
+      named.nlink !== 1n ||
+      opened.dev !== named.dev ||
+      opened.ino !== named.ino ||
+      process.hrtime.bigint() > deadlineNs
+    ) {
+      return LOCK_UNAVAILABLE_EXIT_CODE;
+    }
+    return maintain();
+  } catch (error) {
+    // SQLITE_BUSY or SQLITE_LOCKED
+    return error?.code === 'ERR_SQLITE_ERROR' && [5, 6].includes(error.errcode)
+      ? LOCK_CONFLICT_EXIT_CODE
+      : LOCK_UNAVAILABLE_EXIT_CODE;
+  } finally {
+    try {
+      db?.close();
+    } finally {
+      closeSync(fd);
+    }
   }
 }
 

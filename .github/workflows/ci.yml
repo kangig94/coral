@@ -52,6 +52,7 @@ jobs:
           npm exec -- vitest run --config vitest/default.ts
           tests/unit/vitest/test-runner.test.ts
           tests/unit/hooks/manifest-commands.test.ts
+          tests/unit/hooks/hooks.test.ts
           tests/unit/hooks/backend-warm-start.test.ts
           tests/unit/hooks/session-job-guard.test.ts
           tests/unit/infra/windows-shell.test.ts
