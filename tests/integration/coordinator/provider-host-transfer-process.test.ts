@@ -3,6 +3,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -21,6 +22,7 @@ import { CURRENT_STRICT_BUNDLE_MANIFEST_FILE } from '#src/infra/bundle-manifest-
 import { observeProcessLiveness, probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
 import { readUpgradeIntent } from '#src/infra/upgrade-intent.js';
 import {
+  HandoffCapsuleError,
   handoffCapsuleControllerBuildSetId,
   readHandoffCapsuleFile,
   type RedeemableHandoffCapsule,
@@ -63,7 +65,7 @@ afterEach(async () => {
   for (const coordinator of coordinators.splice(0)) await stopCoordinator(coordinator);
   await stopRecordedProcesses(successors.splice(0), 'SIGTERM', 30_000);
   await stopRecordedProcesses(hostProcesses.splice(0), 'SIGKILL', 30_000);
-  for (const root of roots.splice(0).reverse()) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0).reverse()) rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
 type TransferWorld = Readonly<{
@@ -237,8 +239,25 @@ function readOnlyCapsule(home: string): Readonly<{ path: string; capsule: Redeem
     : [];
   if (paths.length !== 1) return null;
   const storage = createRealRuntime('prod', { baseDir: join(home, '.coral') }).storage;
-  const capsule = readHandoffCapsuleFile(paths[0], { storage, uid: process.getuid?.() ?? 0 });
-  return capsule === null || (capsule.version !== 3 && capsule.version !== 4) ? null : { path: paths[0], capsule };
+  const [path] = paths;
+  const identity = () => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  const before = process.platform === 'win32' ? identity() : undefined;
+  try {
+    const capsule = readHandoffCapsuleFile(path, { storage, uid: process.getuid?.() ?? 0 });
+    return capsule === null || (capsule.version !== 3 && capsule.version !== 4) ? null : { path, capsule };
+  } catch (error) {
+    // Succession can replace the file while PowerShell verifies the ACL. Poll
+    // for the new file, but always surface a failed check on the same file.
+    if (
+      before &&
+      error instanceof HandoffCapsuleError &&
+      (error.code === 'handoff_capsule_not_private' || error.code === 'handoff_capsule_unreadable')
+    ) {
+      const after = identity();
+      if (!after || before.dev !== after.dev || before.ino !== after.ino) return null;
+    }
+    throw error;
+  }
 }
 
 function recordHostProcesses(
