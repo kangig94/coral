@@ -65,6 +65,45 @@ function invoke(shell: string, command: string, owner?: string) {
 }
 
 describe.runIf(process.platform === 'win32')('PowerShell PreToolUse', () => {
+  it.each(['sync', 'async'])(
+    'routes the Copilot Bash alias to PowerShell in %s mode',
+    (mode) => {
+      const fixture = createFixture();
+      const script = install(fixture);
+      const run = (command: string) =>
+        expectBashRewriteOutput(
+          runHook(
+            script,
+            {
+              hook_event_name: 'PreToolUse',
+              tool_name: 'Bash',
+              session_id: sessionId,
+              cwd: fixture.projectRoot,
+              tool_input: { command, mode, description: 'wait for job' },
+            },
+            {
+              COPILOT_PLUGIN_ROOT: fixture.pluginRoot,
+              CLAUDE_PROJECT_DIR: fixture.projectRoot,
+              CORAL_WORK_ROOT_OVERRIDE: fixture.workRoot,
+            },
+          ),
+        ).hookSpecificOutput;
+
+      const output = run('coral-cli jobs wait demo');
+      expect(output.permissionDecision).toBe('allow');
+      expect(output.updatedInput).toMatchObject({ mode, description: 'wait for job' });
+      expect(output.updatedInput.command).not.toContain('export PATH');
+      const child = invoke('pwsh.exe', output.updatedInput.command);
+      expect(child.status, child.stderr).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual({ owner: sessionId, args: ['jobs', 'wait', 'demo'] });
+      const dir = liveWorkBackgroundDir(fixture, sessionId);
+      expect(existsSync(dir)).toBe(mode === 'async');
+      if (mode === 'async') expect(readdirSync(dir).some((name) => name.endsWith('.exited.0'))).toBe(true);
+      expect(run('coral-cli jobs list; Get-Date')).not.toHaveProperty('permissionDecision');
+    },
+    10000,
+  );
+
   it('tracks a background Coral wait without changing the host timeout or the job owner', () => {
     const fixture = createFixture();
     const output = expectBashRewriteOutput(

@@ -206,7 +206,7 @@ describe('bash-rewrite.mjs', () => {
     // a flat updatedInput leaves the original command running). Hoisting these
     // would silently disable every coral-cli rewrite under Copilot.
     expect(expectBashRewriteOutput(result).hookSpecificOutput.updatedInput.command).toContain(
-      'coral-cli kb search foo',
+      process.platform === 'win32' ? "'kb' 'search' 'foo'" : 'coral-cli kb search foo',
     );
     const flat = JSON.parse(result.stdout) as Record<string, unknown>;
     expect(flat.updatedInput).toBeUndefined();

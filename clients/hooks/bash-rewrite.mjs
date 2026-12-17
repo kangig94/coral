@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exitIfChildProcess, exitIfWrongFlavor, readStdin, writeHookOutput } from './lib/hook-utils.mjs';
+import { exitIfChildProcess, exitIfWrongFlavor, hostKind, readStdin, writeHookOutput } from './lib/hook-utils.mjs';
 import { bashPath, projectDirFromInput } from './lib/plugin-paths.mjs';
 import { rewritePowerShell } from './lib/powershell-rewrite.mjs';
 import { beginBgTask, recordCoralWait } from './lib/live-work-registry.mjs';
@@ -36,14 +36,17 @@ try {
 
   if (input.hook_event_name !== 'PreToolUse') process.exit(0);
   const requiresAllow = process.argv.includes('--codex-requires-allow');
-  // Codex reports unified exec as Bash even when its native shell is PowerShell.
+  // Both unified exec and Copilot's powershell tool report Bash to plugin hooks.
+  // Claude can still run a genuine Git Bash tool alongside PowerShell on Windows.
+  const copilot = hostKind() === 'copilot';
   const powershell = input.tool_name === 'PowerShell' ||
-    (input.tool_name === 'Bash' && requiresAllow && process.platform === 'win32');
+    (input.tool_name === 'Bash' && (requiresAllow || copilot) && process.platform === 'win32');
   if (!powershell && input.tool_name !== 'Bash') process.exit(0);
 
   const command = input.tool_input?.command;
   if (typeof command !== 'string') process.exit(0);
-  const background = input.tool_input.run_in_background === true;
+  const background = input.tool_input.run_in_background === true ||
+    (copilot && powershell && input.tool_input.mode === 'async');
   const backgroundProject = background && process.platform === 'win32' ? projectDirFromInput(input) : null;
   const rewrite = powershell
     ? rewritePowerShell(command, BRIDGE_DIR, input.session_id, requiresAllow, backgroundProject)
