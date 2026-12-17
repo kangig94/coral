@@ -52,17 +52,16 @@ describe('Coral start hook registration', () => {
     { host: 'claude', event: 'SessionStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 5 },
     { host: 'claude', event: 'SubagentStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 3 },
     { host: 'codex', event: 'SessionStart', matcher: '*', rootVar: 'PLUGIN_ROOT', timeout: 5 },
-    { host: 'copilot', event: 'SessionStart', matcher: undefined, rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 5 },
+    { host: 'copilot', event: 'SessionStart', matcher: undefined, rootVar: 'COPILOT_PLUGIN_ROOT', timeout: 5 },
   ])('registers coral-start.mjs on $host $event', ({ host, event, matcher, rootVar, timeout }) => {
     const manifest = JSON.parse(
       readFileSync(new URL(`../../../clients/hooks/${host}.json`, import.meta.url), 'utf8'),
     ) as { hooks: Record<string, { matcher?: string; hooks: unknown[] }[]> };
     const group = manifest.hooks[event]?.find((entry) => entry.matcher === matcher);
-    const pluginRoot = '${' + rootVar + '}';
     const commands = group?.hooks ?? [];
     expect(commands).toContainEqual({
       type: 'command',
-      command: `test -d "${pluginRoot}" || exit 0; node "${pluginRoot}/hooks/coral-start.mjs"`,
+      command: expect.stringMatching(new RegExp(`process[.]env[.]${rootVar}\\b.* [.]/hooks/coral-start[.]mjs$`)),
       [host === 'copilot' ? 'timeoutSec' : 'timeout']: timeout,
     });
   });
