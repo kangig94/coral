@@ -142,18 +142,14 @@ describe('createRealRuntime', () => {
     expect(result).toEqual({ wallClockMs: 1_699_999_940_000, sleepCount: 50 });
   });
 
-  it('does not claim to observe directory traversability on Windows', () => {
-    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-    if (platform === undefined) throw new Error('process.platform descriptor is unavailable');
-    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-
-    try {
-      const runtime = createRealRuntime('prod');
-
-      expect(runtime.storage.observeDirectoryTraversabilitySync('/path-that-need-not-exist')).toBe('unobserved');
-    } finally {
-      Object.defineProperty(process, 'platform', platform);
-    }
+  it('reports directory traversability only where the host can observe it', () => {
+    const { storage } = createRealRuntime('prod');
+    const directory = createTempDir('coral-traversability-');
+    const windows = process.platform === 'win32';
+    expect(storage.observeDirectoryTraversabilitySync(directory)).toBe(windows ? 'unobserved' : 'traversable');
+    expect(storage.observeDirectoryTraversabilitySync(join(directory, 'missing'))).toBe(
+      windows ? 'unobserved' : 'denied',
+    );
   });
 
   it('launches durable detached jobs with private artifacts and without runtime/exit sidecar files', async () => {
