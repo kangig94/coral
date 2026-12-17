@@ -138,7 +138,22 @@ Windows의 [기본 주소와 호환 주소](../../src/infra/path/coordinator.ts)
 
 로컬에서 Windows CI 대상 27개 파일 344건, 인계 통합 검사 2건, 파이프 통합 검사 5건이 통과했다. 전체 `npm test`는 572개 파일 4,901건 중 4,590건 통과, 292건 실패, 19건 건너뜀, 처리되지 않은 오류 6건이다. 직전 단계보다 23건 더 통과했다.
 
-남은 검증 범위는 릴리스 번들과 플러그인 진입점, 파이프 생성부터 DACL 적용까지의 경쟁과 인계 시 상대방 소유권 확인, supervisor 장애 복구와 자식 종료 권한, provider 실행과 작업 복구다.
+### 5단계 후속 작업 — supervisor 장애와 인계받은 자식의 종료
+
+격리한 홈의 `plugin/bridge`에 현재 빌드 결과를 복사해 실행했다. 수정 전에는 supervisor를 강제 종료하자 coordinator도 즉시 종료하고 실행 정보가 남았다. Windows에서 [coordinator 생성](../../src/coordinator-launch/child-process.ts)에 `detached`와 `windowsHide`를 적용하고 부모와의 IPC는 유지했다. 기동 승인, 실행 잠금과 감시 절차는 기존 경로를 따른다.
+
+기존 coordinator가 살아남자 같은 빌드로 감시 관계를 복구하는 도중 Node가 named pipe 리스너를 자식에게 전송할 때 `handle.setSimultaneousAccepts is not a function` 오류를 냈다. 재시도 중 종료 요청과 충돌해도 업그레이드 기록이 남았다. Windows에서는 [대체 supervisor](../../src/coordinator-launch/inherited-children.ts)가 실행 소유권과 자식의 정상 상태를 확인한 뒤 인계 정보를 보낸다. [기존 coordinator](../../src/runtime/supervisor-loss.ts)가 challenge, 실행 ID, 빌드 세트, PID, 생성 시각과 현재 실행 정보를 대조한다. 일치하면 기존 리스너를 유지하고 대체 supervisor와 양방향 감시를 계속한다. 원래 부모와의 연결이 끊어지면 해당 부모의 감시 타이머를 정리한다.
+
+인계받은 자식의 종료는 [전용 로컬 파이프](../../src/infra/windows-coordinator-retirement.ts)로 정상 종료를 요청한다. 실행별 파이프에 쓰기가 성공한 뒤 단조 시계 기준 유예 시간을 적용한다. 강제 종료 전에는 실행 소유권과 승인 상태를 재검사하고 Windows 프로세스 핸들을 연 상태에서 FILETIME을 대조한다. 불일치나 관찰 실패 시 PID만으로 강제 종료하지 않는다.
+
+```powershell
+npm run build
+node scripts/check-windows-backend.mjs --supervisor-loss
+```
+
+이 검사는 임시 플러그인의 supervisor 경로와 생성 시각을 검증한 후 그 프로세스만 강제 종료한다. 원래 coordinator의 생존과 대체 supervisor의 정상 상태 관찰, CLI 상태 응답, 종료, 불필요한 업그레이드 기록 부재, 같은 홈 재기동을 검증한다. Windows CI 대상 단위 검사 30개 파일 356건, 파이프 통합 검사 7건, 인계 통합 검사 2건이 로컬에서 통과했다. 강제 종료 검사에서는 생성 시각이 100ns 다른 대상의 생존과 정확히 일치한 시험용 프로세스의 종료를 확인했다.
+
+다른 빌드로 실시간 업그레이드할 때의 리스너와 연결 인계는 여전히 미해결이다. supervisor가 살아 있지만 응답하지 않는 경우, 파이프 생성부터 DACL 적용까지의 경쟁, 릴리스 번들과 실제 플러그인 진입점, provider 실행과 작업 복구도 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 

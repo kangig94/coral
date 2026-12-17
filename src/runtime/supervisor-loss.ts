@@ -176,7 +176,6 @@ function pollReplacementRetirement(attempt: ReplacementSupervisorAttempt): void 
     attempt.lastAnswer = now;
     attempt.outstanding = null;
   }
-  const observed = probeProcessIncarnation(supervisor.pid);
   if (attempt.accepted && attempt.retirementAt === null) {
     if (now - attempt.lastAnswer >= SENTINEL_TIMING.lapseMs) attempt.retirementAt = now;
     else if (supervisor.connected && attempt.outstanding === null) {
@@ -188,6 +187,7 @@ function pollReplacementRetirement(attempt: ReplacementSupervisorAttempt): void 
     }
   }
   if (attempt.retirementAt === null) return;
+  const observed = probeProcessIncarnation(supervisor.pid);
   if (
     (attempt.accepted && process.platform !== 'linux') ||
     observed === null ||
