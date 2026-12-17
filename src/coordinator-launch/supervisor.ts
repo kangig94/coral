@@ -185,6 +185,7 @@ function answerRecoveryChallenge(session: NamespaceSupervision, message: unknown
     !('id' in message) ||
     !Number.isSafeInteger(message.id) ||
     !record.hasAuthority(owner.current) ||
+    (process.platform === 'win32' && !process.connected) ||
     !isRecoverySourceParent()
   )
     return;
@@ -231,13 +232,17 @@ async function releaseToInheritedSupervision(
       observedInherited.phase !== 'serving' ||
       observedInherited.terminationAt !== undefined ||
       observedInherited.child.incarnation !== process.env.CORAL_RECOVERY_SOURCE_INCARNATION ||
-      record.read().owner.mode !== 'recovering' ||
-      repairBridge?.busy() ||
-      (await replacementServing(runDir, originalManifest.flavor, process.ppid)) !== true ||
+      record.read().owner.mode !== 'recovering'
+    )
+      return false;
+    if ((await replacementServing(runDir, originalManifest.flavor, process.ppid)) !== true) return false;
+    // An attempt can acquire a child while the health probe is in flight.
+    if (
       session.owner.lost ||
       !record.hasAuthority(session.owner.current) ||
       record.read().launch !== observedInherited ||
       !record.supervisionEligible(observedInherited) ||
+      repairBridge?.busy() ||
       record.children().some((slot) => slot !== observedInherited && slot.phase !== 'exited') ||
       record.hasUnknownOccupancy() ||
       !isRecoverySourceParent()

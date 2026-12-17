@@ -129,10 +129,14 @@ it
         blocked = false;
       }),
     };
-    const bridge = { busy: () => blocked && blocker === 'starting', child: () => null, close: vi.fn() };
+    let starting = false;
+    const bridge = { busy: () => starting, child: () => null, close: vi.fn() };
     mocks.acquire.mockResolvedValue({ record, owner, incarnation: testIncarnation('supervisor'), replacement: true });
     mocks.reconcile.mockResolvedValue({ inherited: [launch], repairBridge: bridge });
-    mocks.serving.mockImplementation(async () => !(blocked && blocker === 'unhealthy'));
+    mocks.serving.mockImplementation(async () => {
+      starting = blocked && blocker === 'starting';
+      return !(blocked && blocker === 'unhealthy');
+    });
     mocks.incarnation.mockImplementation(() =>
       blocked && blocker === 'reused PID' ? testIncarnation('other') : source.incarnation,
     );
