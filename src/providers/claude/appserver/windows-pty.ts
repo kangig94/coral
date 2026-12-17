@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { IWindowsPtyForkOptions } from '@lydell/node-pty';
+import { probeProcessIncarnation } from '../../../infra/node-process.js';
+import { bindWindowsWrapperJob } from '../../../infra/windows-provider-job.js';
+import { DEFAULT_TURN_RECOVERY_BUDGET } from './turn-recovery-budget.js';
 import type { ChildExit, ClaudeBrokerChild } from './session-contract.js';
 
 export const WINDOWS_PTY_MODE = '--windows-claude-pty';
@@ -27,7 +30,14 @@ export function spawnWindowsPty(entry: string, launch: Launch): Promise<ClaudeBr
       if (stopping || !owner.connected) throw new Error('Claude PTY is closed.');
       owner.send(data);
     },
-    kill() {
+    kill(signal) {
+      // A wedged owner cannot service IPC. Escalation must still work after
+      // a cooperative stop or IPC loss, using the original process handle.
+      if (signal === 'SIGKILL') {
+        stopping = true;
+        owner.kill('SIGKILL');
+        return;
+      }
       if (stopping || !owner.connected) return;
       stopping = true;
       owner.send({ stop: true });
@@ -42,13 +52,21 @@ export function spawnWindowsPty(entry: string, launch: Launch): Promise<ClaudeBr
     },
   };
   return new Promise((resolve, reject) => {
+    // The controller's readiness timer cannot interrupt an unresolved spawn.
+    // Do not release the binding until the one-shot owner actually closes.
+    const timeout = setTimeout(() => {
+      failure = new Error('Claude PTY owner startup timed out.');
+      child.kill('SIGKILL');
+    }, DEFAULT_TURN_RECOVERY_BUDGET.replacement.childReadyMs);
     owner.on('error', (error) => {
-      failure = error;
-      if (owner.connected) owner.disconnect();
+      failure ??= error;
+      if (!stopping && owner.pid) child.kill('SIGKILL');
     });
     owner.on('message', (message: Reply) => {
       if (typeof message === 'string') events.emit('data', message);
       else if ('ready' in message) {
+        if (stopping) return;
+        clearTimeout(timeout);
         ready = true;
         resolve(child);
       } else if ('error' in message) failure = new Error(message.error);
@@ -56,6 +74,7 @@ export function spawnWindowsPty(entry: string, launch: Launch): Promise<ClaudeBr
     });
     // A PTY exit message alone does not prove its handles have been released.
     owner.once('close', (code, signal) => {
+      clearTimeout(timeout);
       stopping = true;
       if (!ready) {
         reject(failure ?? new Error('Claude PTY owner exited before startup.'));
@@ -79,6 +98,14 @@ export function runWindowsPtyOwner(): void {
   };
   const start = async ({ command, args, options }: Launch) => {
     const pty = await import('@lydell/node-pty');
+    if (!process.connected) return;
+    // The non-inheritable, kill-on-close handle belongs only to this owner.
+    // Killing a stalled owner also reaps the terminal and its descendants,
+    // without terminating other sessions in the broker's outer job.
+    const incarnation = probeProcessIncarnation(process.pid);
+    if (!incarnation) throw new Error('Cannot identify Claude PTY owner.');
+    const self = { pid: process.pid, incarnation };
+    bindWindowsWrapperJob(self, self);
     if (!process.connected) return;
     const terminal = pty.spawn(command, args, options);
     let stopping = false;
