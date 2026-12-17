@@ -801,6 +801,7 @@ type HandoffRoutingPublicationPorts = Readonly<{
 
 const PUBLICATION_CONTENTION_TIMEOUT_MS = 1_000;
 const PUBLICATION_RETRY_DELAY_MS = 10;
+const SQLITE_BUSY_RECOVERY = SQLITE_BUSY | (1 << 8);
 
 class RejectedTransitionError extends Error {}
 
@@ -1350,6 +1351,14 @@ function publishOnce(
   );
   if (publication.kind === 'committed') return { kind: 'committed', sequence: publication.value };
   if (publication.kind === 'artifact-refused') {
+    // During WAL recovery even the advisory schema read can be busy. No
+    // mutation has begun, so use the existing publication contention window.
+    if (
+      publication.classification.kind === 'undeterminable' &&
+      publication.classification.errcode === SQLITE_BUSY_RECOVERY
+    ) {
+      return { kind: 'not-published', cause: 'contended' };
+    }
     return { kind: 'artifact-refused', classification: publication.classification };
   }
   return classifyPublicationError(publication.error, publication.commitStarted);
@@ -2229,7 +2238,15 @@ export async function readHandoffRoutingStatusWithOwnerObservations(
   runtime: Pick<Runtime, 'storage' | 'process' | 'time'>,
   path: string,
 ): Promise<HandoffRoutingStatusReadResult> {
-  const snapshot = readStatusSnapshot(runtime.storage, path);
+  // A concurrent connection can be rebuilding the WAL index on first open.
+  // Retry the complete read after closing the previous connection. Keep
+  // discard observations independent so their receipts stay tied to one read.
+  let snapshot = readStatusSnapshot(runtime.storage, path);
+  for (const delayMs of [10, 20, 40]) {
+    if (snapshot.kind !== 'undeterminable' || snapshot.errcode !== SQLITE_BUSY_RECOVERY) break;
+    await runtime.time.sleep(delayMs);
+    snapshot = readStatusSnapshot(runtime.storage, path);
+  }
   if (snapshot.kind !== 'current') return snapshot;
   const owners = snapshot.snapshot.statuses.flatMap((status) =>
     status.kind === 'unresolved' ? [status.selection.owner] : [],
