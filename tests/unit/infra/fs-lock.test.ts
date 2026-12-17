@@ -3,7 +3,14 @@ import { createRealRuntime } from '#src/runtime/real.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { acquireDirectoryLock, acquireDirectoryLockSync, type DirectoryLockDeps } from '#src/infra/fs-lock.js';
+import {
+  acquireDirectoryLock,
+  acquireDirectoryLockSync,
+  acquireSharedFileLockNoRepairSync,
+  attemptExclusiveFileLockSync,
+  createSharedFileLockSync,
+  type DirectoryLockDeps,
+} from '#src/infra/fs-lock.js';
 
 let root: string;
 let wallTime: number;
@@ -36,6 +43,25 @@ beforeEach(() => {
 });
 
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+it('shares and excludes readers at a long coordinator lifetime path', () => {
+  const path = join(root, '긴 경로', 'launch-lifetimes.v1', 'a'.repeat(180), 'b'.repeat(110), 'lifetime.lock');
+  const first = createSharedFileLockSync(path);
+  try {
+    const second = acquireSharedFileLockNoRepairSync(path);
+    try {
+      first();
+      expect(attemptExclusiveFileLockSync(path).kind).toBe('contended');
+    } finally {
+      second();
+    }
+  } finally {
+    first();
+  }
+  const exclusive = attemptExclusiveFileLockSync(path);
+  if (exclusive.kind !== 'acquired') throw new Error(`Unexpected lock result: ${exclusive.kind}`);
+  exclusive.lease();
+});
 
 describe('directory fs lock', () => {
   it('prevents an old owner from releasing its replacement', () => {
