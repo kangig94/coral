@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { closeHandle } from '../infra/ipc-handle.js';
 import type { StrictBundleManifest } from '../infra/bundle-manifest.js';
 import { readDiscoveryRecordDisposition } from '../infra/backend-discovery.js';
+import { listLaunchSubjects, observeLaunchSubject } from '../infra/launch-admission-record.js';
 import { currentLaunchStatus, receiveLaunchStatus, updateLaunchStatus } from '../infra/launch-status.js';
 import { readUpgradeIntent } from '../infra/upgrade-intent.js';
 import { probeProcessIncarnation, type ProcessIncarnation } from '../infra/node-process.js';
@@ -15,7 +16,7 @@ import { attemptExclusiveFileLockSync } from '../infra/fs-lock.js';
 import { supervisorLockPath } from '../infra/path/index.js';
 import { validatedRunningBuildRoot } from '../infra/installed-build-root.js';
 import { createRealRuntime } from './real.js';
-import { installReplacementSupervisorChannel } from './succession-attempt.js';
+import { hasPendingSupervisorLaunch, installReplacementSupervisorChannel } from './succession-attempt.js';
 
 const RETRY_MS = 1_000;
 const ACCEPTANCE_DEADLINE_MS = 10_000;
@@ -49,6 +50,7 @@ type ReplacementSupervisorAttempt = {
   holdId: string;
   holdObservation: string | null;
   nextHoldProbeAt: number;
+  disconnectRequested: boolean;
   retirementAt: number | null;
   termDeliveredAt: number | null;
   killSent: boolean;
@@ -175,6 +177,69 @@ function replacementHold(
   }
 }
 
+function soleInheritedLaunch(attempt: ReplacementSupervisorAttempt): boolean {
+  const { control, supervisor, sourceIncarnation } = attempt;
+  if (attempt.bridge !== 'inherited' || hasPendingSupervisorLaunch(supervisor)) return false;
+  try {
+    const intent = readUpgradeIntent(control.runDir);
+    if (
+      intent.kind !== 'absent' &&
+      (intent.kind !== 'readable' ||
+        (intent.intent.disposition !== 'closed' && intent.intent.disposition !== 'completed'))
+    )
+      return false;
+    if (servingSourceDisposition(control, sourceIncarnation) !== 'matching') return false;
+    let found = false;
+    for (const subject of listLaunchSubjects(control.runDir)) {
+      const disposition = observeLaunchSubject(subject);
+      if (disposition === 'absent') continue;
+      const { admission } = subject;
+      if (
+        found ||
+        disposition !== 'occupied' ||
+        !subject.acquisitionComplete ||
+        !admission ||
+        admission.launchId !== process.env.CORAL_LAUNCH_ID ||
+        admission.child.pid !== process.pid ||
+        admission.child.incarnation !== sourceIncarnation ||
+        admission.build.buildSetId !== control.manifest.buildSetId
+      )
+        return false;
+      found = true;
+    }
+    return found;
+  } catch {
+    return false;
+  }
+}
+
+function retireSilentWindowsSupervisor(attempt: ReplacementSupervisorAttempt): void {
+  const { supervisor } = attempt;
+  try {
+    if (!attempt.disconnectRequested) {
+      // Stop new launch requests and give the supervisor a full grace period
+      // to relinquish its own lock. An unsolicited disconnect grants no kill authority.
+      if (supervisor.connected) {
+        supervisor.disconnect();
+        attempt.disconnectRequested = true;
+      }
+    } else if (!supervisor.connected) {
+      // Use only the original child handle. The exit handler owns re-election.
+      attempt.killSent = supervisor.kill('SIGKILL');
+    }
+  } catch {
+    // Retain the hold until exit or until a later attempt succeeds.
+  }
+}
+
+function challengeReplacement(attempt: ReplacementSupervisorAttempt): void {
+  attempt.outstanding = ++attempt.sequence;
+  attempt.supervisor.send(
+    { kind: 'coral-recovery-challenge', challenge: attempt.challenge, id: attempt.outstanding },
+    () => undefined,
+  );
+}
+
 function pollReplacementRetirement(attempt: ReplacementSupervisorAttempt): void {
   const { supervisor } = attempt;
   if (attempt.settled || supervisor.pid === undefined || attempt.killSent) return;
@@ -185,39 +250,44 @@ function pollReplacementRetirement(attempt: ReplacementSupervisorAttempt): void 
   if (attempt.accepted && gap > SENTINEL_TIMING.schedulingGapMs) {
     attempt.lastAnswer = now;
     attempt.outstanding = null;
+    if (process.platform === 'win32' && attempt.retirementAt !== null) {
+      if (attempt.disconnectRequested) attempt.nextHoldProbeAt = now + SENTINEL_TIMING.graceMs;
+      else {
+        attempt.retirementAt = null;
+        attempt.nextHoldProbeAt = 0;
+      }
+    }
   }
   if (attempt.accepted && attempt.retirementAt === null) {
     if (now - attempt.lastAnswer >= SENTINEL_TIMING.lapseMs) attempt.retirementAt = now;
-    else if (supervisor.connected && attempt.outstanding === null) {
-      attempt.outstanding = ++attempt.sequence;
-      supervisor.send(
-        { kind: 'coral-recovery-challenge', challenge: attempt.challenge, id: attempt.outstanding },
-        () => undefined,
-      );
-    }
+    else if (supervisor.connected && attempt.outstanding === null) challengeReplacement(attempt);
   }
   if (attempt.retirementAt === null) return;
   // An accepted non-Linux supervisor cannot be signalled by PID. Avoid a
   // synchronous identity probe and an identical status write on every tick.
   if (attempt.accepted && process.platform !== 'linux') {
     if (now < attempt.nextHoldProbeAt) return;
-    attempt.nextHoldProbeAt = now + SENTINEL_TIMING.graceMs;
-    if (supervisor.connected) {
-      attempt.outstanding = ++attempt.sequence;
-      supervisor.send(
-        { kind: 'coral-recovery-challenge', challenge: attempt.challenge, id: attempt.outstanding },
-        () => undefined,
-      );
-      if (attempt.retirementAt === null) return;
+    const observed = probeProcessIncarnation(supervisor.pid);
+    // A final challenge gets a full grace period before disconnect. Repeat
+    // all custody checks after a second grace period before forced exit.
+    if (
+      process.platform === 'win32' &&
+      attempt.nextHoldProbeAt !== 0 &&
+      (attempt.disconnectRequested || supervisor.connected) &&
+      observed !== null &&
+      observed === attempt.launchedIncarnation &&
+      soleInheritedLaunch(attempt)
+    ) {
+      retireSilentWindowsSupervisor(attempt);
     }
+    if (supervisor.connected && !attempt.disconnectRequested) challengeReplacement(attempt);
+    if (attempt.retirementAt === null) return;
+    attempt.nextHoldProbeAt = performance.now() + SENTINEL_TIMING.graceMs;
+    replacementHold(attempt, true, observed);
+    return;
   }
   const observed = probeProcessIncarnation(supervisor.pid);
-  if (
-    (attempt.accepted && process.platform !== 'linux') ||
-    observed === null ||
-    attempt.launchedIncarnation === null ||
-    observed !== attempt.launchedIncarnation
-  ) {
+  if (observed === null || attempt.launchedIncarnation === null || observed !== attempt.launchedIncarnation) {
     replacementHold(attempt, true, observed);
     return;
   }
@@ -268,6 +338,7 @@ function receiveReplacementMessage(attempt: ReplacementSupervisorAttempt, messag
   } else if (
     message.kind === 'coral-recovery-answer' &&
     attempt.accepted &&
+    !attempt.disconnectRequested &&
     attempt.termDeliveredAt === null &&
     !attempt.killSent &&
     'id' in message &&
@@ -410,6 +481,7 @@ function launchReplacementSupervisor(control: ReplacementSupervisorControl): voi
     holdId: `replacement:${supervisor.pid ?? 'unavailable'}:${launchedIncarnation ?? challenge}`,
     holdObservation: null,
     nextHoldProbeAt: 0,
+    disconnectRequested: false,
     retirementAt: null,
     termDeliveredAt: null,
     killSent: false,
