@@ -2,14 +2,14 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exitIfChildProcess, exitIfWrongFlavor, readStdin, writeHookOutput } from './lib/hook-utils.mjs';
-import { projectDirFromInput } from './lib/plugin-paths.mjs';
+import { bashPath, projectDirFromInput } from './lib/plugin-paths.mjs';
 import { beginBgTask, recordCoralWait } from './lib/live-work-registry.mjs';
 import { isCoralOnlyCommand, textInvokesCoralCli, textInvokesCoralWait } from './lib/coral-invocation.mjs';
 exitIfChildProcess();
 exitIfWrongFlavor();
 
 const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const BRIDGE_DIR = join(PLUGIN_ROOT, 'bridge');
+const BRIDGE_DIR = bashPath(join(PLUGIN_ROOT, 'bridge'));
 
 function singleQuoted(value) {
   return `'${value.replaceAll("'", `'\\''`)}'`;

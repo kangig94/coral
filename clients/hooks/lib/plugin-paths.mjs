@@ -6,6 +6,12 @@ import { join, resolve } from 'node:path';
 
 import { coralStateRoot } from './hook-utils.mjs';
 
+// Git Bash uses MSYS paths. A native drive colon would split a PATH entry in two.
+export function bashPath(path) {
+  if (process.platform !== 'win32') return path;
+  return path.replaceAll('\\', '/').replace(/^([a-z]):\//iu, (_, drive) => `/${drive.toLowerCase()}/`);
+}
+
 export function exportsJobsDir(flavor) {
   const base = flavor === 'dev' ? 'exports-dev' : 'exports';
   return join(coralStateRoot(), base, 'jobs');

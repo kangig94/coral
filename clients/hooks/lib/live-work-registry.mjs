@@ -30,7 +30,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync
 import { basename, dirname, join } from 'node:path';
 
 import { claudeConfigDir, isValidSessionId, STANDING_PROBE_ERRNOS } from './hook-utils.mjs';
-import { claudeProjectSlug, projectPathKey, sandboxTmpDir } from './plugin-paths.mjs';
+import { bashPath, claudeProjectSlug, projectPathKey, sandboxTmpDir } from './plugin-paths.mjs';
 
 const WORK_DIR = 'coral-work';
 const SUBAGENTS_DIR = 'subagents';
@@ -170,7 +170,7 @@ export function beginBgTask(projectDir, sessionId) {
 //   - `|| true` / `2>/dev/null` on the remaining steps keeps them non-fatal even
 //     if the invoking shell has `set -e` active.
 export function bgWrapperPreamble(bgDir, id) {
-  const dir = shSingleQuote(bgDir);
+  const dir = shSingleQuote(bashPath(bgDir));
   return [
     `__cbg=${dir}`,
     `__cid='${id}'`,
