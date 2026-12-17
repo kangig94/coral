@@ -1,6 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -67,6 +68,27 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
       await closed;
       expect(accept).not.toHaveBeenCalled();
     } finally {
+      await close(server);
+    }
+  });
+
+  it('closes the public pipe when the private listener ends before proving its identity', async () => {
+    const path = windowsCoordinatorPipe(join(tmpdir(), randomUUID()), 'prod');
+    const server = createServer({ pauseOnConnect: true });
+    const relay = await startWindowsRelay(
+      [{ path, server, accept: vi.fn() }],
+      join(process.cwd(), 'clients/build/coral-backend.cjs'),
+    );
+    if ('kind' in relay) throw new Error('Unexpected existing relay');
+    server.removeAllListeners('connection');
+    server.on('connection', (socket) => socket.resume().end());
+    const client = createConnection(path);
+    try {
+      client.resume();
+      await vi.waitFor(() => expect(client.closed).toBe(true), { timeout: 2000 });
+    } finally {
+      client.destroy();
+      relay.close();
       await close(server);
     }
   });
@@ -195,6 +217,39 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
     } finally {
       relay.close();
       await Promise.all([close(original.server), close(next.server)]);
+    }
+  });
+
+  it('can retire an admitted coordinator before its supervisor acknowledges startup', async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'coral-unacknowledged-'));
+    const launchId = randomUUID();
+    const child = spawn(process.execPath, [join(process.cwd(), 'clients/build/coral-backend.cjs')], {
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      env: { ...process.env, CORAL_LAUNCH_ADMISSION: '1' },
+    });
+    const exited = once(child, 'close');
+    try {
+      const pid = child.pid;
+      if (!pid) throw new Error('No coordinator child');
+      const admitted = once(child, 'message', { signal: AbortSignal.timeout(7000) });
+      child.send({
+        kind: 'coral-launch-admit',
+        runDir,
+        launchId,
+        parent: { pid: process.pid, incarnation: probeProcessIncarnation(process.pid) },
+        purpose: 'startup',
+        build: { version: '0.10.14', buildSetId: 'test', bundleHash: 'test', flavor: 'prod' },
+      });
+      expect((await admitted)[0]).toMatchObject({ kind: 'coral-launch-admitted', launchId, pid });
+      const incarnation = probeProcessIncarnation(pid);
+      if (!incarnation) throw new Error('Missing coordinator child identity');
+      expect(signalWindowsCoordinator(launchId, { pid, incarnation }, 'SIGTERM')).toBe(true);
+      await vi.waitFor(() => expect(child.exitCode).toBe(1), { timeout: 3000 });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+      rmSync(runDir, { recursive: true, force: true });
     }
   });
 

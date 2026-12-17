@@ -118,13 +118,16 @@ function forward(pipe: Socket, port: number, secret: string, connecting: Set<Pro
   };
   pipe.once('error', close);
   tcp.once('error', close);
+  let forwarding = false;
   // pipe() propagates a clean EOF after pending writes have drained.
+  // Before authentication neither stream is piped, so even a clean EOF
+  // must close its peer explicitly.
   pipe.once('close', () => {
-    if (!pipe.readableEnded) tcp.destroy();
+    if (!forwarding || !pipe.readableEnded) tcp.destroy();
   });
   tcp.once('close', finish);
   tcp.once('close', () => {
-    if (!tcp.readableEnded) pipe.destroy();
+    if (!forwarding || !tcp.readableEnded) pipe.destroy();
   });
   const timeout = setTimeout(close, deadline);
   timeout.unref();
@@ -135,6 +138,7 @@ function forward(pipe: Socket, port: number, secret: string, connecting: Set<Pro
       if (!local || !timingSafeEqual(mac, proof(secret, 'server', nonce, local, port))) return close();
       finish();
       tcp.write(proof(secret, 'relay', nonce, local, port));
+      forwarding = true;
       pipe.pipe(tcp).pipe(pipe);
     });
   });

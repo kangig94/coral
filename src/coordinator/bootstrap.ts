@@ -43,7 +43,6 @@ import { readBuildFlavor, resolveStrictBundleIdentity } from '../infra/bundle-ma
 import { SENTINEL_TIMING } from '../infra/sentinel-timing.js';
 import { updateLaunchStatus } from '../infra/launch-status.js';
 import { authenticatedLaunchParent } from '../infra/coordinator-admission.js';
-import { listenForWindowsRetirement } from '../infra/windows-coordinator-retirement.js';
 import { parseProviderRoleArgv, type ProviderRole } from '../provider-proxy/role-argv.js';
 import { runProviderRoleMain } from '../provider-proxy/role-main.js';
 import { currentCoralStoreFormat } from '../store-format.js';
@@ -685,12 +684,6 @@ export async function main(harness: BackendHarness = {}): Promise<number> {
     });
     process.on('SIGTERM', () => handleShutdownSignal('sigterm'));
     process.on('SIGINT', () => handleShutdownSignal('sigint'));
-    if (process.platform === 'win32' && authenticatedLaunchParent() !== null) {
-      const launchId = process.env.CORAL_LAUNCH_ID;
-      const incarnation = probeProcessIncarnation(process.pid);
-      if (!launchId || !incarnation) throw new Error('Missing Windows coordinator launch identity');
-      await listenForWindowsRetirement(launchId, incarnation, () => handleShutdownSignal('sigterm'));
-    }
 
     const info = await coordinator.start();
     harness.afterReady?.();
