@@ -86,7 +86,17 @@ async function reconcileInheritedChild(
     if (process.connected && process.ppid === child.pid && probeProcessIncarnation(child.pid) === child.incarnation) {
       if (repairBridge === null) {
         repairBridge = createRepairBridge(record, owner, runDir, timing, startupBudgetMs);
-        if (replacement) process.send?.({ kind: 'coral-repair-bridge-ready', challenge: recoveryChallenge });
+        if (replacement) {
+          // A Windows pipe listener cannot travel over Node child-process IPC.
+          // Offer continued supervision of this exact live admission instead.
+          process.send?.({
+            kind: 'coral-repair-bridge-ready',
+            challenge: recoveryChallenge,
+            ...(process.platform === 'win32' && slot.buildSetId === originalManifest.buildSetId
+              ? { inherited: { launchId: slot.id, buildSetId: slot.buildSetId, ...child } }
+              : {}),
+          });
+        }
       }
     }
     const incumbentManifest =

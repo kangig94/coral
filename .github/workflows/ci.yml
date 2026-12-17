@@ -39,6 +39,7 @@ jobs:
       - run: npm run build
       - run: npm run verify:store-reset-build
       - run: node scripts/check-windows-backend.mjs
+      - run: node scripts/check-windows-backend.mjs --supervisor-loss
       - run: npm run test:capacity
       - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
       - name: Check test runner, native paths and simulated jobs on Windows
@@ -47,6 +48,7 @@ jobs:
           tests/unit/vitest/test-runner.test.ts
           tests/unit/support/memory-storage.test.ts
           tests/unit/runtime/durable-storage.test.ts
+          tests/unit/runtime/supervisor-loss.test.ts
           tests/unit/jobs/terminal/artifact.test.ts
           tests/unit/infra/fs-lock.test.ts
           tests/unit/infra/child-env.test.ts

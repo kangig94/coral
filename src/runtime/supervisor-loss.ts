@@ -39,7 +39,7 @@ type ReplacementSupervisorAttempt = {
   supervisor: ChildProcess;
   settled: boolean;
   accepted: boolean;
-  bridgeReady: boolean;
+  bridge: 'waiting' | 'succession' | 'inherited';
   repairStarted: boolean;
   lastAnswer: number;
   lastWake: number;
@@ -272,9 +272,32 @@ function receiveReplacementMessage(attempt: ReplacementSupervisorAttempt, messag
     replacementHold(attempt, false);
     attempt.supervisor.unref();
   } else if (message.kind === 'coral-repair-bridge-ready') {
-    attempt.bridgeReady = true;
+    if (attempt.bridge !== 'waiting' || attempt.settled) return;
+    attempt.bridge = 'succession';
+    // Only the accepted, challenged replacement can adopt this live launch.
+    // Keep both the recovery heartbeat and repair bridge active. A same-build
+    // succession would otherwise try to send a Windows pipe as a TCP handle.
+    if (process.platform === 'win32' && attempt.accepted && 'inherited' in message) {
+      const inherited = message.inherited;
+      if (
+        typeof inherited === 'object' &&
+        inherited !== null &&
+        'launchId' in inherited &&
+        typeof inherited.launchId === 'string' &&
+        inherited.launchId === process.env.CORAL_LAUNCH_ID &&
+        'buildSetId' in inherited &&
+        inherited.buildSetId === attempt.control.manifest.buildSetId &&
+        'pid' in inherited &&
+        inherited.pid === process.pid &&
+        'incarnation' in inherited &&
+        inherited.incarnation === attempt.sourceIncarnation &&
+        servingSourceDisposition(attempt.control, attempt.sourceIncarnation) === 'matching'
+      ) {
+        attempt.bridge = 'inherited';
+      }
+    }
   }
-  if (attempt.accepted && attempt.bridgeReady && !attempt.repairStarted && !attempt.settled) {
+  if (attempt.accepted && attempt.bridge === 'succession' && !attempt.repairStarted && !attempt.settled) {
     attempt.repairStarted = true;
     repairReplacementSupervisor(attempt);
   }
@@ -351,7 +374,7 @@ function launchReplacementSupervisor(control: ReplacementSupervisorControl): voi
     supervisor,
     settled: false,
     accepted: false,
-    bridgeReady: false,
+    bridge: 'waiting',
     repairStarted: false,
     lastAnswer: performance.now(),
     lastWake: performance.now(),

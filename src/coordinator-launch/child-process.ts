@@ -132,6 +132,10 @@ export function spawnAdmittedChild(
       {
         cwd: runDir,
         env,
+        // On Windows a non-detached child belongs to libuv's kill-on-close
+        // job. Keep the IPC channel, but let the coordinator outlive that job
+        // so its disconnect handler can nominate a replacement supervisor.
+        ...(process.platform === 'win32' ? { detached: true, windowsHide: true } : {}),
         stdio: ['ignore', 'inherit', stderr, 'ipc'],
       },
     ),
