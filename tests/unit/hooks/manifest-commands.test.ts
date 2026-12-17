@@ -1,69 +1,97 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanupFixtures, createFixture } from './_helpers.js';
+import { cleanupFixtures, createFixture, liveWorkBackgroundDir, type BashRewriteOutput } from './_helpers.js';
 
 afterEach(cleanupFixtures);
 
-it.runIf(process.platform === 'win32')(
-  'runs the Stop hook and blocks once per unwaited execution from PowerShell',
-  () => {
-    const { root, projectRoot, tmpRoot } = createFixture();
-    const plugin = join(root, '한글 & active');
-    const bridge = join(plugin, 'bridge');
-    const command = commands('codex').find((line) => line.includes('/hooks/session-job-guard.mjs'));
-    if (!command) throw new Error('Missing Stop hook.');
-    mkdirSync(bridge, { recursive: true });
-    mkdirSync(join(plugin, 'hooks', 'lib'), { recursive: true });
-    for (const file of [
-      'session-job-guard.mjs',
-      'lib/hook-utils.mjs',
-      'lib/plugin-paths.mjs',
-      'lib/live-work-registry.mjs',
-    ]) {
-      copyFileSync(join(process.cwd(), 'clients', 'hooks', file), join(plugin, 'hooks', file));
-    }
-    writeFileSync(
-      join(bridge, 'coral-cli'),
-      `
+const hosts = [
+  ['claude', 'CLAUDE_PLUGIN_ROOT'],
+  ['codex', 'PLUGIN_ROOT'],
+  ['copilot', 'COPILOT_PLUGIN_ROOT'],
+] as const;
+
+describe.runIf(process.platform === 'win32')('PowerShell session lifecycle', () => {
+  it.each(hosts)(
+    '%s blocks once, executes the suggested wait and clears the guard',
+    (host, variable) => {
+      const fixture = createFixture();
+      const { root, projectRoot, tmpRoot } = fixture;
+      const plugin = join(root, '한글 & active');
+      const bridge = join(plugin, 'bridge');
+      const stopCommand = commands(host).find((line) => line.includes('/hooks/session-job-guard.mjs'));
+      const preCommand = commands(host).find((line) => line.includes('/hooks/bash-rewrite.mjs'));
+      if (!stopCommand || !preCommand) throw new Error('Missing session hooks.');
+      mkdirSync(bridge, { recursive: true });
+      cpSync(join(process.cwd(), 'clients', 'hooks'), join(plugin, 'hooks'), { recursive: true });
+      writeFileSync(
+        join(bridge, 'coral-cli'),
+        `
     const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const marker = require('node:path').join(__dirname, 'waited');
     assert.equal(process.env.CORAL_OWNER, 'session-1');
     assert.equal(process.env.PATH.split(';')[0], __dirname);
-    assert.deepEqual(process.argv.slice(2), ['jobs', 'list', '--mine', '--unwaited', '--json']);
-    console.log(JSON.stringify([{ jobId: 'running', execution: 1 }]));
+    if (process.argv[3] === 'wait') {
+      assert.deepEqual(process.argv.slice(2), ['jobs', 'wait', 'running']);
+      fs.writeFileSync(marker, 'done');
+      console.log('done');
+    } else {
+      assert.deepEqual(process.argv.slice(2), ['jobs', 'list', '--mine', '--unwaited', '--json']);
+      console.log(JSON.stringify(fs.existsSync(marker) ? [] : [{ jobId: 'running', execution: 1 }]));
+    }
   `,
-    );
-    const run = () => {
-      const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-        env: {
-          ...process.env,
-          PLUGIN_ROOT: plugin,
-          CORAL_WORK_ROOT_OVERRIDE: '',
-          CORAL_CHILD: '',
-          CORAL_FLAVOR: 'prod',
-          TMP: tmpRoot,
-          TEMP: tmpRoot,
-          TMPDIR: tmpRoot,
-        },
-        input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'session-1', cwd: projectRoot }),
-        cwd: projectRoot,
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 8_000,
+      );
+      const run = (command: string, event?: object) => {
+        const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+          env: {
+            ...process.env,
+            CLAUDE_PROJECT_DIR: undefined,
+            CORAL_OWNER: undefined,
+            COPILOT_PLUGIN_ROOT: undefined,
+            [variable]: plugin,
+            CORAL_WORK_ROOT_OVERRIDE: '',
+            CORAL_CHILD: '',
+            CORAL_FLAVOR: 'prod',
+            TMP: tmpRoot,
+            TEMP: tmpRoot,
+            TMPDIR: tmpRoot,
+          },
+          input: event && JSON.stringify({ ...event, session_id: 'session-1', cwd: projectRoot }),
+          // Copilot executes plugin hooks at the plugin root and commands in the project.
+          cwd: event && host === 'copilot' ? plugin : projectRoot,
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 8_000,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout.trim();
+      };
+      const stop = () => run(stopCommand, { hook_event_name: 'Stop' });
+      expect(JSON.parse(stop())).toMatchObject({
+        decision: 'block',
+        reason: expect.stringContaining('coral-cli jobs wait running'),
       });
-      expect(result.status, result.stderr).toBe(0);
-      return result.stdout.trim();
-    };
-    expect(JSON.parse(run())).toMatchObject({
-      decision: 'block',
-      reason: expect.stringContaining('coral-cli jobs wait running'),
-    });
-    expect(existsSync(join(tmpRoot, 'coral-work'))).toBe(true);
-    expect(run()).toBe('');
-  },
-  20_000,
-);
+      expect(existsSync(join(tmpRoot, 'coral-work'))).toBe(true);
+      expect(stop()).toBe('');
+      const command = 'coral-cli jobs wait running';
+      const pre = JSON.parse(
+        run(preCommand, {
+          hook_event_name: 'PreToolUse',
+          tool_name: host === 'claude' ? 'PowerShell' : 'Bash',
+          tool_input: host === 'copilot' ? { command, mode: 'sync', description: 'wait' } : { command },
+        }),
+      ) as BashRewriteOutput;
+      expect(pre.hookSpecificOutput.permissionDecision).toBe('allow');
+      expect(run(pre.hookSpecificOutput.updatedInput.command)).toBe('done');
+      expect(stop()).toBe('');
+      const guard = join(liveWorkBackgroundDir(fixture, 'session-1'), '..', 'job-guard.json');
+      expect(JSON.parse(readFileSync(guard, 'utf8'))).toEqual({ waitedAt: expect.any(Number) });
+    },
+    20_000,
+  );
+});
 
 function commands(host: string): string[] {
   const manifest = JSON.parse(readFileSync(join(process.cwd(), 'clients', 'hooks', host + '.json'), 'utf8')) as {
@@ -75,11 +103,6 @@ function commands(host: string): string[] {
 }
 
 const shells = process.platform === 'win32' ? ['pwsh.exe', 'powershell.exe'] : ['bash'];
-const hosts = [
-  ['claude', 'CLAUDE_PLUGIN_ROOT'],
-  ['codex', 'PLUGIN_ROOT'],
-  ['copilot', 'COPILOT_PLUGIN_ROOT'],
-] as const;
 
 describe.each(hosts)('%s hook commands', (host, variable) => {
   const all = commands(host);
