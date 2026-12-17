@@ -460,7 +460,7 @@ npm exec -- vitest run --config vitest/default.ts tests/unit/hooks/ --maxWorkers
 
 자동 승인은 인자를 리터럴로 재구성할 수 있는 단일 `coral-cli` 명령에 한정한다. 복합 명령은 Windows PowerShell 구문 분석기로 명령 위치를 확인하고 권한 판단을 호스트에 맡긴다. 분석기가 이해하지 못하는 PowerShell 7 문법은 CLI 경로를 치환하지 못할 수 있다. Codex는 승인 없이 입력을 바꿀 수 없어 복합 명령을 그대로 둔다. 기존 Bash 파서는 PowerShell 명령을 승인하지 않는다.
 
-Claude Code 2.1.351에 임시 플러그인을 로드하고 로컬 모의 모델이 PowerShell 도구로 `coral-cli jobs list --mine`을 요청하게 했다. 테스트용 CLI가 전달받은 소유자와 인자를 기록하고 다음 모델 요청에 실행 결과가 포함되는 것을 확인했다. 실제 Codex와 Copilot의 도구 호출은 추가 확인이 필요하다.
+Claude Code 2.1.351에 임시 플러그인을 로드하고 로컬 모의 모델이 PowerShell 도구로 `coral-cli jobs list --mine`을 요청하게 했다. 테스트용 CLI가 전달받은 소유자와 인자를 기록하고 다음 모델 요청에 실행 결과가 포함되는 것을 확인했다. Codex와 Copilot의 도구 호출은 30단계에서 확인했다.
 
 이 PC에서 Microsoft Store판 PowerShell 7.7.1은 실제 `USERPROFILE`을 유지하면 정상 동작했다. 테스트용 임시 디렉터리로 `USERPROFILE`만 바꾸면 Claude의 `pwsh` 시작 단계에서 `EPERM`이 재현됐다. Coral 없이 `Write-Output`을 실행해도 같은 결과였다. 실제 `USERPROFILE`을 유지하고 `HOME`, `TEMP`, `TMP`, `TMPDIR`, `CLAUDE_CONFIG_DIR`을 임시 경로로 바꾼 경우에는 Coral 훅과 테스트 CLI가 정상 동작했다. 같은 버전의 ZIP 배포판은 임시 `USERPROFILE`에서도 성공했다. 재현 검사는 세션별 환경 변수만 변경했고 사용자 PATH와 설치 상태는 유지했다.
 
@@ -479,6 +479,35 @@ clients\build\coral-cli.cmd --help
 [작업 레지스트리](../../clients/hooks/lib/live-work-registry.mjs)는 실행 중인 PowerShell이 독점 소유한 파일 핸들을 확인한다. 셸이 강제 종료되면 Windows가 핸들을 닫으므로 다음 검사에서 즉시 종료를 판정한다. 별도 감시 프로세스가 필요하지 않다. [실행 검사](../../tests/unit/hooks/powershell-rewrite.test.ts)는 두 PowerShell 버전에서 정상 종료, 예외, 네이티브 프로그램 실패, 명시적 종료 및 종료 코드 계산식을 확인한다. 실행 중인 PowerShell 7을 강제 종료한 뒤 종료 기록 없이 잠금이 회수되는 경우도 검증했다.
 
 Windows 로컬에서 훅 테스트 20개 파일의 481건이 통과했고 기존 `flock` 검사 1건은 건너뛰었다. `npm run build`, `npm run verify:store-reset-build`, `npm run typecheck:tests`와 변경한 TypeScript 파일의 ESLint 검사도 통과했다.
+
+### 30단계 — 실제 Codex와 Copilot의 PowerShell 호출 및 종료 검사
+
+실제 Codex CLI 0.177.3과 GitHub Copilot CLI 1.0.128을 임시 프로젝트에서 실행했다. Codex는 로컬 마켓플레이스를 통해 플러그인을 설치하고 임시 `CODEX_HOME`에서 검사 대상 훅을 신뢰하도록 설정했다. Copilot은 `--plugin-dir`로 플러그인을 불러왔다. 두 플러그인 모두 검사 대상인 `PreToolUse`와 `Stop` 명령만 등록했다. 모델 응답은 루프백 서버에서 제공하고 작업 목록과 대기 결과는 테스트용 CLI가 반환했다. 이 검사는 실제 모델이나 Coral 백엔드를 호출하지 않는다.
+
+| 호스트 | 모델이 호출한 도구 | 훅의 `tool_name` | 확인한 동작 |
+|---|---|---|---|
+| Codex | `exec_command` | `Bash` | PowerShell 명령 재작성, 소유자 전달, 대기 후 종료 |
+| Copilot | `powershell` | `Bash` | 동기·비동기 실행, 소유자 전달, 대기 후 종료 |
+
+수정 전 Copilot은 PowerShell에서 Bash용 `export PATH`를 실행하다 실패했다. [명령 처리](../../clients/hooks/bash-rewrite.mjs)는 Windows에서 Copilot의 `Bash` 입력을 PowerShell로 보내고 `mode: "async"`를 백그라운드 작업으로 기록한다. Claude의 실제 Git Bash 호출은 기존 경로를 유지한다. Copilot 비동기 실행에서 시작 기록과 종료 코드 0을 확인했다.
+
+두 호스트 모두 첫 종료 요청을 차단한 뒤 모델에 `coral-cli jobs wait demo`를 안내했다. 같은 세션 ID로 대기 결과를 받은 뒤 다음 종료 검사에서 미확인 작업이 없어 정상 종료됐다. Copilot은 플러그인 폴더에서 훅을, 프로젝트 폴더에서 명령을 실행했다. [세 호스트의 설정 파일을 사용하는 회귀 검사](../../tests/unit/hooks/manifest-commands.test.ts)는 이 차이와 중복 종료 차단 방지, 대기 시각 기록을 확인한다. Windows에서 훅 테스트 485건이 통과했고 기존 `flock` 검사 1건은 건너뛰었다.
+
+#### Codex 읽기 전용 샌드박스의 PowerShell 실행 제약
+
+실제 `USERPROFILE`을 유지한 이 PC의 Codex에서 `windows.sandbox = "unelevated"`와 읽기 전용 모드를 사용했다. Store판 PowerShell 7.7.1은 WindowsApps의 실행 별칭 두 경로와 패키지 내부의 실제 실행 파일 모두 `CreateProcessAsUserW` 오류 5로 시작에 실패했다. Coral 명령을 포함하지 않은 `Write-Output fixture`도 프로필 로딩을 끈 상태에서 실패했다. 27단계의 Claude 테스트와는 재현 조건이 다르다.
+
+같은 샌드박스에서 Windows PowerShell 5.1과 공식 ZIP판 PowerShell 7.7.1로는 성공했다. 이 문제가 발생하면 Store판을 유지한 채 ZIP판을 별도 폴더에 풀고 Codex를 실행하는 터미널에서만 아래와 같이 경로를 지정할 수 있다. 예시 경로는 실제 압축 해제 위치로 바꾼다.
+
+```powershell
+$previousPath = $env:Path
+try {
+    $env:Path = "C:\Tools\PowerShell-7.7.1;$previousPath"
+    codex
+} finally {
+    $env:Path = $previousPath
+}
+```
 
 ## 변경 전 재현 결과 (285b8b96)
 
@@ -561,8 +590,8 @@ npm.cmd run test:store-reset:integration
 
 ## 6. 플러그인과 사용자가 보는 동작
 
-- 23~29단계에서 훅 실행, 세션 시작·종료, Git Bash 명령과 PowerShell 도구를 확인했다. 실제 세 호스트에서 설치와 업데이트 후에도 같은 훅이 호출되는지 확인한다.
-- 실제 Codex 및 Copilot 호스트에서 기본 셸과 사용자 지정 셸의 훅 입력, 승인 동작, 작업 대기와 재개를 비교한다. Claude의 Bash 전용 `job-wait-mod` 동작도 PowerShell 환경에서 별도로 확인한다.
+- 23~30단계에서 훅 실행, 세션 시작·종료, Git Bash 명령과 PowerShell 도구를 확인했다. 세 호스트에서 전체 플러그인 설치와 업데이트 후 실제 백엔드에 연결해 작업 대기와 재개를 검증한다.
+- Codex와 Copilot의 사용자 지정 셸에서 훅 입력과 승인 동작을 비교한다. Claude의 Bash 전용 `job-wait-mod` 동작도 PowerShell 환경에서 별도로 확인한다.
 - [equip 설치](../../src/expansion/install-only.ts#L15)와 [탐색](../../clients/hooks/lib/equip-tools.mjs#L47)은 Windows용 실행 파일·설치 방식과 로컬 디스크 판정이 필요하다. [현재 마운트 판정](../../clients/hooks/lib/path-executable.mjs#L31)은 Linux 이외에서 빈 목록이다. KB는 한글 검색, 가져오기, Git 동기화·충돌 복구, 사용자 지정 vault까지 검증한다. Kiwi WASM 초기화 성공만으로 KB 전체를 판정할 수 없다.
 - [작업 경로](../../src/runtime/canonical-work-dir.ts#L8)와 프로필은 드라이브 변경, UNC, junction, 대소문자, 긴 경로, 한글·공백을 시험한다. 테스트의 /repo 리터럴 실패와 실제 제품 결함을 구별한다. [호스트 자원 압력 관측](../../src/infra/host-pressure.ts#L158)도 Windows에서는 현재 관측 불가이므로 부하 상황에서의 동시 실행 제어를 비교한다.
 
