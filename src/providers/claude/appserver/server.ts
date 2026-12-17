@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -7,7 +8,7 @@ import type * as ClaudePty from '@lydell/node-pty';
 
 import { resolveStrictBundleIdentity } from '../../../infra/bundle-manifest.js';
 import { errorMessage, thrownErrnoCode } from '../../../infra/error-format.js';
-import { shouldUseWindowsCommandShell, windowsCommandName } from '../../../infra/windows-shell.js';
+import { resolveProviderExecutable, windowsCommandName } from '../../../infra/windows-shell.js';
 import {
   CLAUDE_BROKER_BUSY_RPC_CODE,
   ClaudeBrokerSendUnansweredError,
@@ -247,13 +248,18 @@ export function createNodeClaudeChildFactory(
         { cause: error },
       );
     }
-    const child = pty.spawn('claude', buildClaudeChildArgs(options), {
-      name: 'xterm-256color',
-      cols: 120,
-      rows: 30,
-      cwd: options.cwd || undefined,
-      env: buildClaudeChildEnv(options.env),
-    });
+    const env = buildClaudeChildEnv(options.env);
+    const child = pty.spawn(
+      resolveProviderExecutable(windowsCommandName('claude'), env, statSync),
+      buildClaudeChildArgs(options),
+      {
+        name: 'xterm-256color',
+        cols: 120,
+        rows: 30,
+        cwd: options.cwd || undefined,
+        env,
+      },
+    );
 
     const exitHandlers = new Set<
       (event: { code: number | null; signal: NodeJS.Signals | string | number | null; error?: Error }) => void
@@ -326,12 +332,14 @@ export function createNodeClaudePrintChildFactory(
   errorOutput: NodeJS.WritableStream = process.stderr,
 ): (options: SpawnClaudePrintChildOptions) => ClaudePrintChild {
   return (options: SpawnClaudePrintChildOptions): ClaudePrintChild => {
-    const command = windowsCommandName('claude');
+    const env = buildClaudeChildEnv(options.env);
+    const command = resolveProviderExecutable(windowsCommandName('claude'), env, statSync);
     const child = spawn(command, buildClaudePrintChildArgs(options), {
       stdio: ['pipe', 'pipe', 'pipe'],
       cwd: options.cwd || undefined,
-      shell: shouldUseWindowsCommandShell(command),
-      env: buildClaudeChildEnv(options.env),
+      shell: false,
+      windowsHide: true,
+      env,
     });
 
     if (!child.stdin || !child.stdout || !child.stderr) {

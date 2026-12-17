@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { enterPayloadDomain, inheritedFailureDomainRoot } from '../infra/failure-domain.js';
 import { spawn } from 'node:child_process';
-import { closeSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,7 +21,7 @@ import {
 } from '../infra/process-supervision.js';
 import { providerHostObservationSchema } from '../infra/provider-host-observation.js';
 import { createRealTimePort } from '../infra/time.js';
-import { shouldUseWindowsCommandShell } from '../infra/windows-shell.js';
+import { resolveProviderExecutable } from '../infra/windows-shell.js';
 
 const GROUP_FINALIZER_MODE = '--finalize-group';
 const PROVIDER_HOST_MODE = '--provider-host';
@@ -764,10 +764,11 @@ function runProviderHost(command: string | undefined, args: string[]): void {
   const spawnProvider = (providerCommand: string): void => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(providerCommand, args.slice(0, -1), {
+      child = spawn(resolveProviderExecutable(providerCommand, process.env, statSync), args.slice(0, -1), {
         stdio: 'inherit',
         env: process.env,
-        shell: shouldUseWindowsCommandShell(providerCommand, process.platform),
+        shell: false,
+        windowsHide: true,
       });
     } catch (error: unknown) {
       publishAbsent(1);

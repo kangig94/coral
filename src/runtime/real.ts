@@ -972,6 +972,7 @@ function createRealProcessPort({
         stdio: options.ipc ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'],
         cwd: options.cwd,
         shell: options.shell,
+        windowsHide: true,
         detached: options.detached,
         env: spawnEnv,
       });
