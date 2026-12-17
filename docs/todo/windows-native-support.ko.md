@@ -357,6 +357,12 @@ Windows에서는 로컬 래퍼가 자신을 전용 Job Object에 넣고 유일�
 
 [호스트 관리자](../../src/coordinator/live/provider-hosts/index.ts)는 예기치 않은 종료에도 기존 유휴 호스트 정리와 같은 방식으로 최대 30초 동안 해당 슬롯의 종료 확인을 기다린다. 이 변경은 모든 운영체제에 적용된다. 정리가 실패하거나 보류된 경우 슬롯을 열지 않는다. [단위 테스트](../../tests/unit/coordinator/live/provider-hosts/idle-acquisition.test.ts)에서 동시 요청의 대체 호스트 공유, 대기 시간 제한, 취소, 종료 및 정리 실패를 검증한다. Windows 번들 테스트에서 대체 작업과 먼저 실행 중이던 proxy 작업이 모두 완료됐다.
 
+### 18단계 — 공유 proxy에서 한 서버의 장애 격리
+
+같은 계정으로 서로 다른 작업 디렉터리에서 두 서버를 실행하고, 동일한 proxy가 두 서버를 소유하는지 확인한다. Windows에서는 proxy가 관리하는 서버들이 같은 Job Object에 속하므로 대상 서버 하나만 강제 종료한다. [통합 테스트](../../tests/integration/coordinator/provider-host-placement.test.ts)는 서버와 래퍼가 모두 종료되고 해당 작업이 `job.provider_failed` 이벤트를 근거로 실패했는지 검사한다.
+
+동일한 작업 디렉터리에서 다시 실행한 서버가 기존 proxy에 배치되고 proxy의 PID와 생성 시각이 그대로 유지되는지 확인한다. 다른 작업은 대체 작업이 완료될 때까지 실행 중인 상태를 유지하고 이후 정상적으로 완료된다. Windows의 이 검증은 Linux의 호스트별 cgroup 전체 종료 시험과 장애 주입 범위가 다르다.
+
 실제 Claude 인계 후 추가 입력과 PTY를 설치한 환경의 TUI는 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)

@@ -388,9 +388,32 @@ describe('provider proxy set sharing', () => {
   }, 180_000);
 });
 
-it.runIf(process.platform === 'win32')(
-  'replaces a killed Windows local host mid-turn without disturbing the active proxy session',
-  async () => {
+async function expectFailedHostJob(db: DatabaseSync, jobId: string, placement: 'local' | 'proxy'): Promise<void> {
+  const job = db.prepare('SELECT phase, finishing, terminal FROM projection_jobs WHERE job_id = ?');
+  await vi.waitFor(
+    () => expect(job.get(jobId)).toMatchObject({ phase: 'error', finishing: 0, terminal: expect.any(String) }),
+    { timeout: 30_000 },
+  );
+  const terminal = JSON.parse(String(job.get(jobId)?.terminal)) as {
+    outcome: { kind: string; code?: number; note?: string; causeRef: { seq: number } };
+  };
+  if (placement === 'local') {
+    expect(terminal.outcome).toMatchObject({
+      kind: 'provider_exit',
+      code: 1,
+      note: expect.stringContaining(process.platform === 'win32' ? 'exited unexpectedly (exit ' : 'SIGKILL'),
+    });
+  } else {
+    expect(terminal.outcome.kind).toBe('failed');
+    expect(db.prepare('SELECT type FROM events WHERE seq = ?').get(terminal.outcome.causeRef.seq)).toMatchObject({
+      type: 'job.provider_failed',
+    });
+  }
+}
+
+it.runIf(process.platform === 'win32').each(['local', 'proxy'] as const)(
+  'replaces a killed Windows %s host mid-turn without disturbing the active proxy session',
+  async (placement) => {
     assertBuildArtifactsAvailable();
     const world = createWorld({ [CORAL_MAX_PROVIDER_PROXY_SETS_ENV]: '1', CORAL_KB_ENABLE: '0' });
     const coordinator = spawnCoordinator({
@@ -402,40 +425,40 @@ it.runIf(process.platform === 'win32')(
     coordinators.push(coordinator);
     const coordinatorPid = (await waitForDiscoveryRecord(world.home, 'prod', 15000)).pid;
     const sibling = await launchHeldJob(world);
-    const doomed = await launchHeldJob(world, 'local');
+    const account = placement === 'local' ? 'local' : null;
+    const doomed = await launchHeldJob(world, account);
     const proxy = proxyRoleProcesses(world.home).find((role) => role.leaf.endsWith('/proxy'));
-    expect(hostOwnerPid(sibling.codexPid)).toBe(proxy?.pid);
+    if (!proxy) throw new Error('Missing proxy for sibling session');
+    expect(hostOwnerPid(sibling.codexPid)).toBe(proxy.pid);
+    const owner = placement === 'local' ? coordinatorPid : proxy.pid;
     const wrapper = parentPid(doomed.codexPid);
-    const incarnation = probeProcessIncarnation(wrapper);
-    if (!incarnation) throw new Error('Missing local wrapper identity');
-    expect(parentPid(wrapper)).toBe(coordinatorPid);
+    // A local wrapper owns its own job. Proxied hosts share the enforcers' job,
+    // so fail only one app-server and check its wrapper and sibling separately.
+    const target = placement === 'local' ? wrapper : doomed.codexPid;
+    const incarnation = probeProcessIncarnation(target);
+    if (!incarnation) throw new Error('Missing host process identity');
+    expect(parentPid(wrapper)).toBe(owner);
+    expect(doomed.codexPid).not.toBe(sibling.codexPid);
     const db = new DatabaseSync(storeDbPathForHome(world.home, 'prod'), { readOnly: true });
     try {
       const job = db.prepare('SELECT phase, finishing, terminal FROM projection_jobs WHERE job_id = ?');
       expect(job.get(doomed.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
-      expect(terminateWindowsProcess({ pid: wrapper, incarnation })).toBe(true);
+      expect(terminateWindowsProcess({ pid: target, incarnation })).toBe(true);
       await waitForCondition(
         () => [wrapper, doomed.codexPid].every((pid) => observeProcessLiveness(pid) === 'absent'),
         10000,
       );
-      await vi.waitFor(
-        () =>
-          expect(job.get(doomed.jobId)).toMatchObject({ phase: 'error', finishing: 0, terminal: expect.any(String) }),
-        { timeout: 30000 },
-      );
-      const terminal = JSON.parse(String(job.get(doomed.jobId)?.terminal));
-      expect(terminal.outcome).toMatchObject({
-        kind: 'provider_exit',
-        code: 1,
-        note: expect.stringContaining('exited unexpectedly'),
-      });
+      await expectFailedHostJob(db, doomed.jobId, placement);
       expect(job.get(sibling.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
       expect(observeProcessLiveness(sibling.codexPid)).toBe('alive');
-      const replacement = await launchHeldJob(world, 'local', doomed.workDir);
-      expect(hostOwnerPid(replacement.codexPid)).toBe(coordinatorPid);
+      const replacement = await launchHeldJob(world, account, doomed.workDir);
+      expect(hostOwnerPid(replacement.codexPid)).toBe(owner);
+      expect(probeProcessIncarnation(proxy.pid)).toBe(proxy.incarnation);
       writeFileSync(join(replacement.workDir, 'release'), '');
       expect(await runCli(world, replacement.workDir, ['jobs', 'wait', replacement.jobId])).toContain('completed');
-      await waitForCondition(() => observeProcessLiveness(replacement.codexPid) === 'absent', 15000);
+      expect(job.get(replacement.jobId)).toMatchObject({ phase: 'completed', finishing: 0 });
+      if (placement === 'local')
+        await waitForCondition(() => observeProcessLiveness(replacement.codexPid) === 'absent', 15000);
       expect(job.get(sibling.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
       writeFileSync(join(sibling.workDir, 'release'), '');
       expect(await runCli(world, sibling.workDir, ['jobs', 'wait', sibling.jobId])).toContain('completed');
@@ -447,7 +470,7 @@ it.runIf(process.platform === 'win32')(
   120000,
 );
 
-for (const placement of ['proxy', 'local']) {
+for (const placement of ['proxy', 'local'] as const) {
   it(`settles a killed ${placement} host mid-turn as provider failure without holding or disturbing its sibling`, async (context) => {
     if (process.platform !== 'linux') {
       console.warn('Skipping host failure-domain settlement integration: Linux is required');
@@ -508,30 +531,7 @@ for (const placement of ['proxy', 'local']) {
       writeFileSync(join(hostLeaf, 'cgroup.kill'), '1');
       const db = new DatabaseSync(storeDbPathForHome(world.home, 'prod'), { readOnly: true });
       try {
-        await vi.waitFor(
-          () => {
-            expect(
-              db.prepare('SELECT phase, finishing, terminal FROM projection_jobs WHERE job_id = ?').get(doomed.jobId),
-            ).toMatchObject({ phase: 'error', finishing: 0, terminal: expect.any(String) });
-          },
-          { timeout: 30_000 },
-        );
-        const row = db.prepare('SELECT terminal FROM projection_jobs WHERE job_id = ?').get(doomed.jobId)!;
-        const terminal = JSON.parse(String(row.terminal)) as {
-          outcome: { kind: string; code?: number; note?: string; causeRef: { seq: number } };
-        };
-        if (placement === 'local') {
-          expect(terminal.outcome).toMatchObject({
-            kind: 'provider_exit',
-            code: 1,
-            note: expect.stringContaining('SIGKILL'),
-          });
-        } else {
-          expect(terminal.outcome.kind).toBe('failed');
-          expect(db.prepare('SELECT type FROM events WHERE seq = ?').get(terminal.outcome.causeRef.seq)).toMatchObject({
-            type: 'job.provider_failed',
-          });
-        }
+        await expectFailedHostJob(db, doomed.jobId, placement);
         expect(
           db.prepare('SELECT phase, finishing FROM projection_jobs WHERE job_id = ?').get(sibling.jobId),
         ).toMatchObject({ phase: 'running', finishing: 0 });
