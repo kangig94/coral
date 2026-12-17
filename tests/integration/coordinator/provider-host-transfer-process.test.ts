@@ -371,6 +371,66 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
 
 describe('real-process provider host transfer', () => {
   it.runIf(process.platform === 'win32')(
+    'interrupts only the requested turn on a shared Codex host after coordinator transfer',
+    async () => {
+      assertBuildArtifactsAvailable();
+      const world = createTransferWorld();
+      const first = await startProxiedJob(world);
+      let serving = first.oldFixture;
+      const cli = (...args: string[]) => runCli(serving, world, args);
+      try {
+        const secondId = launchedJobId(await cli('codex', '-i', 'Keep this independent turn running.'));
+        expect(secondId).not.toBe(first.jobId);
+        const second = startCli(serving, world, ['jobs', 'wait', secondId, '--verbose']);
+        await waitForCondition(() => second.stdout().includes('before-transfer'), 60_000);
+
+        // A shared proxy alone does not prove the jobs use the same app-server.
+        const turns = startedTurns(world);
+        expect(turns).toHaveLength(2);
+        const survivor = turns[1];
+        expect(survivor.pid).toBe(first.server.pid);
+        expect(survivor.threadId).not.toBe(first.turn.threadId);
+        expect(survivor.turnId).not.toBe(first.turn.turnId);
+        expect(first.waiter.stdout()).toContain(first.turn.threadId);
+        expect(second.stdout()).toContain(survivor.threadId);
+        expect(hostsAlive([first.server])).toBe(true);
+
+        const { newerFixture } = await upgradeTo(world, first.incumbentPid);
+        serving = newerFixture;
+        await capsuleNamesController(world.home, serving);
+        await waitForCondition(() => observeProcessLiveness(first.incumbentPid) === 'absent', 30_000);
+        expect(await cli('jobs', 'abort', first.jobId)).toContain(first.jobId);
+        await first.waiter.completed;
+        expect(first.waiter.output()).toContain('aborted');
+        expect(readFileSync(join(world.state, `terminal-${first.turn.turnId}`), 'utf8')).toBe('interrupted');
+        expect(existsSync(join(world.state, `terminal-${survivor.turnId}`))).toBe(false);
+        expect(hostsAlive([...first.hosts, first.server])).toBe(true);
+
+        // Only the surviving turn can emit fresh progress and its unique result.
+        writeFileSync(join(world.state, `emit-${survivor.turnId}`), 'emit');
+        await waitForCondition(() => second.stdout().includes('after-transfer'), 30_000);
+        expect(first.waiter.output()).not.toContain('after-transfer');
+        writeFileSync(join(world.state, `release-${survivor.turnId}`), 'release');
+        expect(await second.completed, second.output()).toBe(0);
+        expect(first.waiter.output()).not.toContain(survivor.threadId);
+        expect(second.output()).not.toContain(first.turn.threadId);
+        expect(second.stdout()).not.toContain('interrupted');
+        expect(startedTurns(world)).toEqual(turns);
+        expect(await cli('jobs', 'detail', first.jobId)).toMatch(/Execution #1\s+Phase: aborted/u);
+        expect(await cli('jobs', 'detail', secondId)).toMatch(/Execution #1\s+Phase: completed/u);
+        const result = (jobId: string) =>
+          readFileSync(join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', '1', 'result.md'), 'utf8');
+        expect(result(first.jobId)).not.toContain(survivor.turnId);
+        expect(result(secondId).trim()).toBe(`done ${survivor.turnId}`);
+      } finally {
+        await cli('backend', 'shutdown');
+      }
+      await waitForCondition(() => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'), 70_000);
+    },
+    240_000,
+  );
+
+  it.runIf(process.platform === 'win32')(
     'aborts and resumes the same npm Codex thread without running a batch shell',
     async () => {
       assertBuildArtifactsAvailable();
