@@ -27,6 +27,7 @@ import {
 import type { ProviderServerShutdownResult } from '../../contract.js';
 import type { JsonRpcRequest } from '../../../infra/json-rpc.js';
 import { buildClaudeChildEnv } from './child-env.js';
+import { windowsPtyLifetime } from './windows-pty.js';
 import { createBrokerSession } from './broker-pool.js';
 import { PrintSessionController } from './print-controller.js';
 import { resolveClaudeTransportMode } from '../transport-mode.js';
@@ -257,6 +258,7 @@ export function createNodeClaudeChildFactory(
       cwd: options.cwd || undefined,
       env,
     });
+    const windowsLifetime = process.platform === 'win32' ? windowsPtyLifetime(child) : null;
 
     const exitHandlers = new Set<
       (event: { code: number | null; signal: NodeJS.Signals | string | number | null; error?: Error }) => void
@@ -292,7 +294,11 @@ export function createNodeClaudeChildFactory(
 
     subscriptions.push(
       child.onExit((event) => {
-        emitExit({ code: event.exitCode, signal: event.signal ?? null });
+        try {
+          windowsLifetime?.closed();
+        } finally {
+          emitExit({ code: event.exitCode, signal: event.signal ?? null });
+        }
       }),
     );
 
@@ -301,7 +307,8 @@ export function createNodeClaudeChildFactory(
         child.write(data);
       },
       kill(signal?: NodeJS.Signals): void {
-        child.kill(signal);
+        if (windowsLifetime) windowsLifetime.kill();
+        else child.kill(signal);
       },
       onData(handler: (chunk: string) => void): () => void {
         dataHandlers.add(handler);

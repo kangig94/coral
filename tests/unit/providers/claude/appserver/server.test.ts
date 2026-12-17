@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -46,6 +48,17 @@ function printSpawnOptions(overrides: Partial<SpawnClaudePrintChildOptions> = {}
 }
 
 describe('claude appserver PTY child args', () => {
+  it.runIf(process.platform === 'win32')(
+    'releases ConPTY after both natural exit and termination',
+    () => {
+      const probe = join(process.cwd(), 'tests', 'fixtures', 'windows-claude-pty.mjs');
+      expect(
+        execFileSync(process.execPath, [probe], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }),
+      ).toContain('PTY drained');
+    },
+    20_000,
+  );
+
   it('resumes existing sessions and carries bootstrap options at process start', () => {
     expect(
       buildClaudeChildArgs(
