@@ -460,7 +460,9 @@ npm exec -- vitest run --config vitest/default.ts tests/unit/hooks/ --maxWorkers
 
 자동 승인은 인자를 리터럴로 재구성할 수 있는 단일 `coral-cli` 명령에 한정한다. 복합 명령은 Windows PowerShell 구문 분석기로 명령 위치를 확인하고 권한 판단을 호스트에 맡긴다. 분석기가 이해하지 못하는 PowerShell 7 문법은 CLI 경로를 치환하지 못할 수 있다. Codex는 승인 없이 입력을 바꿀 수 없어 복합 명령을 그대로 둔다. 기존 Bash 파서는 PowerShell 명령을 승인하지 않는다.
 
-Claude Code 2.1.351에 임시 플러그인을 로드하고 로컬 모의 모델이 PowerShell 도구로 `coral-cli jobs list --mine`을 요청하게 했다. 테스트용 CLI가 전달받은 소유자와 인자를 기록하고 다음 모델 요청에 실행 결과가 포함되는 것을 확인했다. 이 PC의 Microsoft Store판 PowerShell 7.7.1에서는 Claude 자체의 `pwsh` 시작이 `EPERM`으로 실패했다. 동일 버전의 공식 ZIP 배포판을 임시 프로세스의 PATH 맨 앞에 놓고 두 차례 성공했다. 사용자 PATH는 변경하지 않았다. 실제 Codex와 Copilot의 도구 호출은 추가 확인이 필요하다.
+Claude Code 2.1.351에 임시 플러그인을 로드하고 로컬 모의 모델이 PowerShell 도구로 `coral-cli jobs list --mine`을 요청하게 했다. 테스트용 CLI가 전달받은 소유자와 인자를 기록하고 다음 모델 요청에 실행 결과가 포함되는 것을 확인했다. 실제 Codex와 Copilot의 도구 호출은 추가 확인이 필요하다.
+
+이 PC에서 Microsoft Store판 PowerShell 7.7.1은 실제 `USERPROFILE`을 유지하면 정상 동작했다. 테스트용 임시 디렉터리로 `USERPROFILE`만 바꾸면 Claude의 `pwsh` 시작 단계에서 `EPERM`이 재현됐다. Coral 없이 `Write-Output`을 실행해도 같은 결과였다. 실제 `USERPROFILE`을 유지하고 `HOME`, `TEMP`, `TMP`, `TMPDIR`, `CLAUDE_CONFIG_DIR`을 임시 경로로 바꾼 경우에는 Coral 훅과 테스트 CLI가 정상 동작했다. 같은 버전의 ZIP 배포판은 임시 `USERPROFILE`에서도 성공했다. 재현 검사는 세션별 환경 변수만 변경했고 사용자 PATH와 설치 상태는 유지했다.
 
 ### 28단계 — CMD와 PowerShell 공통 CLI 실행기
 
