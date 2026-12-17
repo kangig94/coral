@@ -11,6 +11,7 @@ import { recordChildRoleCustodyIntent } from '#src/infra/custody-process-ticket.
 import { durableCliProcessRuntimeMetaSchema } from '#src/jobs/runtime-meta.js';
 import { observeProcessLiveness, probeProcessIncarnation } from '#src/infra/node-process.js';
 import { spawnProviderServerTransport } from '#src/providers/app-server-transport.js';
+import { EXECUTION_ENV_ALLOWLIST, filterEnvironmentValues } from '#src/providers/execution-plan.js';
 import { assertProviderHostPlatformSupported } from '#src/providers/host-admission.js';
 import { createRealRuntime } from '#src/runtime/real.js';
 import { waitForCondition } from '#tests/support/wait-for-condition.js';
@@ -67,6 +68,8 @@ it.runIf(process.platform === 'win32')(
       generation: 1,
       options: {
         provider: 'test',
+        // Local placement runs the wrapper under the provider's filtered environment.
+        exactEnv: filterEnvironmentValues(process.env as Record<string, string>, EXECUTION_ENV_ALLOWLIST, 'win32'),
         command: process.execPath,
         cwd: root,
         custodyTicket: JSON.stringify(ticket),
