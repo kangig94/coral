@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -124,16 +125,25 @@ class Provider {
   );
 }
 
-function createTransferWorld(installation: 'native' | 'npm' | 'claude' | 'live-claude' = 'native'): TransferWorld {
+type ClaudeInstallation = 'claude' | 'live-claude' | 'live-claude-tui';
+
+function liveDirectory(key: string): string {
+  const dir = process.env[key];
+  if (!dir || !isAbsolute(dir) || !existsSync(dir)) throw new Error(`Provide an absolute test directory in ${key}.`);
+  return dir;
+}
+
+function createTransferWorld(installation: 'native' | 'npm' | ClaudeInstallation = 'native'): TransferWorld {
+  const workParent = installation === 'live-claude-tui' ? liveDirectory('CORAL_TEST_LIVE_CLAUDE_WORK') : tmpdir();
   const home = mkdtempSync(join(tmpdir(), 'coral-host-transfer-home-'));
-  const projectRoot = mkdtempSync(join(tmpdir(), 'coral-host-transfer-work-'));
+  const projectRoot = mkdtempSync(join(workParent, 'coral-host-transfer-work-'));
   roots.push(home, projectRoot);
   const binDir = join(home, installation === 'npm' ? '한글 & npm' : 'bin');
   mkdirSync(binDir);
   mkdirSync(join(home, '.claude'));
   mkdirSync(join(home, '.codex'));
   const state =
-    installation === 'live-claude'
+    installation === 'live-claude' || installation === 'live-claude-tui'
       ? join(projectRoot, '.claude')
       : join(home, installation === 'claude' ? '.fake-claude-state' : '.fake-codex-state');
   mkdirSync(state);
@@ -141,13 +151,10 @@ function createTransferWorld(installation: 'native' | 'npm' | 'claude' | 'live-c
   if (installation === 'claude') {
     installWindowsFixture(binDir, 'claude', join(process.cwd(), 'tests', 'fixtures', 'transfer-claude-print.cjs'));
     env.CORAL_CLAUDE_TRANSPORT = 'print';
-  } else if (installation === 'live-claude') {
-    const config = process.env.CORAL_TEST_LIVE_CLAUDE_CONFIG;
-    if (!config || !isAbsolute(config) || !existsSync(config))
-      throw new Error('Provide a disposable Claude config directory.');
+  } else if (installation === 'live-claude' || installation === 'live-claude-tui') {
     env.PATH = [env.PATH, process.env.PATH].join(delimiter);
-    env.CLAUDE_CONFIG_DIR = config;
-    env.CORAL_CLAUDE_TRANSPORT = 'print';
+    env.CLAUDE_CONFIG_DIR = liveDirectory('CORAL_TEST_LIVE_CLAUDE_CONFIG');
+    env.CORAL_CLAUDE_TRANSPORT = installation === 'live-claude-tui' ? 'tui' : 'print';
   } else {
     writeFileSync(
       join(home, '.codex', 'auth.json'),
@@ -438,7 +445,7 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
 }
 
 async function startClaudeHost(
-  installation: 'claude' | 'live-claude',
+  installation: ClaudeInstallation,
   version?: string,
   killAt?: SuccessionInterpositionPoint | 'incumbent-before-serving',
 ) {
@@ -459,6 +466,15 @@ async function startClaudeHost(
   });
   const requireFromBridge = createRequire(join(fixture.root, 'bridge', 'coral-claude-appserver.cjs'));
   expect(() => requireFromBridge.resolve('@lydell/node-pty')).toThrow(/Cannot find module/u);
+  if (installation === 'live-claude-tui') {
+    const prefix = liveDirectory('CORAL_TEST_LIVE_CLAUDE_PTY');
+    for (const pkg of ['node-pty', `node-pty-win32-${process.arch}`]) {
+      cpSync(join(prefix, 'node_modules', '@lydell', pkg), join(fixture.root, 'node_modules', '@lydell', pkg), {
+        recursive: true,
+      });
+    }
+    expect(requireFromBridge.resolve('@lydell/node-pty')).toContain('node-pty');
+  }
   coordinators.push(
     spawnCoordinator({ fixture, home: world.home, tempRoots: roots, env: world.env, supervised: true }),
   );
@@ -493,33 +509,135 @@ async function expectSteeredResult(
 }
 
 async function shutdownClaudeHost(world: TransferWorld, serving: PluginFixture) {
+  const coordinator = readDiscoveryRecordForHome(world.home, 'prod');
   await runCli(serving, world, ['backend', 'shutdown']);
-  await waitForCondition(() => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'), 70_000);
+  // A shutdown acknowledgment can precede SQLite releasing the database on Windows.
+  await waitForCondition(
+    () =>
+      (!coordinator || observeProcessLiveness(coordinator.pid) === 'absent') &&
+      hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'),
+    70_000,
+  );
+}
+
+function installReadGate(dir: string) {
+  const command = { type: 'command', command: 'node .claude/gate.cjs', timeout: 100 };
+  const hooks = { PreToolUse: [{ matcher: 'Read', hooks: [command] }] };
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ hooks }));
+  copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'live-claude-read-gate.cjs'), join(dir, 'gate.cjs'));
+  return { ready: join(dir, 'ready'), release: join(dir, 'release') };
+}
+
+function liveClaudePid(session: string, flag: '--session-id' | '--resume' | 'either'): number {
+  expect(session).toMatch(/^[a-f0-9-]{36}$/u);
+  const selector =
+    flag === 'either'
+      ? `(CommandLine LIKE '%--session-id ${session}%' OR CommandLine LIKE '%--resume ${session}%')`
+      : `CommandLine LIKE '%${flag} ${session}%'`;
+  const query = `Get-CimInstance Win32_Process -Filter "Name='claude.exe' AND ${selector}" | Select-Object -ExpandProperty ProcessId`;
+  const pid = Number(
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `for ($i = 0; $i -lt 40; $i++) { $found = ${query}; if ($found) { $found; break }; Start-Sleep -Milliseconds 200 }`,
+      ],
+      { windowsHide: true, encoding: 'utf8', timeout: 15_000 },
+    ),
+  );
+  expect(pid).toBeGreaterThan(0);
+  return pid;
 }
 
 describe('real-process provider host transfer', () => {
+  it.runIf(process.platform === 'win32' && process.env.CORAL_TEST_LIVE_CLAUDE_TUI === '1')(
+    'interrupts and resumes live Claude Code through the Windows PTY',
+    async () => {
+      const { world, fixture } = await startClaudeHost('live-claude-tui');
+      const cli = (...args: string[]) => runCli(fixture, world, args);
+      const { ready, release } = installReadGate(world.state);
+      let resumedPid: number | undefined;
+      try {
+        const seed = randomUUID();
+        writeFileSync(join(world.projectRoot, 'seed.txt'), randomUUID());
+        const jobId = launchedJobId(
+          await cli('claude', '-i', `Remember this code and reply with only the code: ${seed}. Use no tools.`),
+        );
+        const result = (execution: string) =>
+          readFileSync(
+            join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', execution, 'result.md'),
+            'utf8',
+          ).trim();
+        expect(await cli('jobs', 'wait', jobId)).toContain('completed');
+        expect(result('1')).toBe(seed);
+        const capsule = readOnlyCapsule(world.home);
+        if (!capsule) throw new Error('Missing provider host.');
+        recordHostProcesses(capsule.capsule);
+        expect(
+          launchedJobId(
+            await cli(
+              'jobs',
+              'send',
+              jobId,
+              '-i',
+              'Use the Read tool on seed.txt in the current directory. Reply with its contents. Use no other tools.',
+            ),
+          ),
+        ).toBe(jobId);
+        await waitForCondition(() => existsSync(ready), 45_000);
+        const session = readFileSync(ready, 'utf8');
+        const interruptedPid = liveClaudePid(session, 'either');
+        expect(await cli('jobs', 'abort', jobId)).toContain(jobId);
+        const waiter = startCli(fixture, world, ['jobs', 'wait', jobId]);
+        await waiter.completed;
+        expect(waiter.output()).toContain('aborted');
+        writeFileSync(release, '');
+        await shutdownClaudeHost(world, fixture);
+        expect(observeProcessLiveness(interruptedPid)).toBe('absent');
+        coordinators.push(
+          spawnCoordinator({ fixture, home: world.home, tempRoots: roots, env: world.env, supervised: true }),
+        );
+        await waitForDiscoveryRecord(world.home, 'prod', 15_000);
+        expect(
+          launchedJobId(
+            await cli(
+              'jobs',
+              'send',
+              jobId,
+              '-i',
+              'Do not use tools. Ignore the file. Reply with only the code from my very first message.',
+            ),
+          ),
+        ).toBe(jobId);
+        resumedPid = liveClaudePid(session, '--resume');
+        expect(await cli('jobs', 'wait', jobId)).toContain('completed');
+        expect(result('3')).toBe(seed);
+        const detail = await cli('jobs', 'detail', jobId);
+        expect(detail).toMatch(/Execution #2\s+Phase: aborted/u);
+        expect(detail).toContain('Exit: aborted: signal_abort');
+        expect(detail).toMatch(/Execution #3\s+Phase: completed/u);
+        expect(detail).not.toContain('Execution #4');
+      } finally {
+        if (!existsSync(release)) writeFileSync(release, '');
+        const remaining = readOnlyCapsule(world.home);
+        if (remaining) recordHostProcesses(remaining.capsule);
+        await shutdownClaudeHost(world, fixture);
+        if (resumedPid) expect(observeProcessLiveness(resumedPid)).toBe('absent');
+      }
+    },
+    240_000,
+  );
+
   it.runIf(process.platform === 'win32' && process.env.CORAL_TEST_LIVE_CLAUDE === '1')(
     'steers a live Claude Code session after coordinator transfer',
     async () => {
       const { world, fixture, incumbentPid } = await startClaudeHost('live-claude', '0.0.1');
       let serving = fixture;
       const cli = (...args: string[]) => runCli(serving, world, args);
-      const dir = world.state;
-      const ready = join(dir, 'ready');
-      const release = join(dir, 'release');
+      const { ready, release } = installReadGate(world.state);
       try {
-        // Keep a real tool call open until the successor has delivered the second message.
-        writeFileSync(
-          join(dir, 'settings.json'),
-          JSON.stringify({
-            hooks: {
-              PreToolUse: [
-                { matcher: 'Read', hooks: [{ type: 'command', command: 'node .claude/gate.cjs', timeout: 100 }] },
-              ],
-            },
-          }),
-        );
-        copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'live-claude-read-gate.cjs'), join(dir, 'gate.cjs'));
         const seed = randomUUID();
         writeFileSync(join(world.projectRoot, 'seed.txt'), seed);
         const jobId = launchedJobId(
@@ -534,20 +652,7 @@ describe('real-process provider host transfer', () => {
         if (waiter.exited())
           throw new Error('Claude completed before entering the Read hook. Check the test profile and Git Bash.');
         const session = readFileSync(ready, 'utf8');
-        expect(session).toMatch(/^[a-f0-9-]{36}$/u);
-        const pid = Number(
-          execFileSync(
-            'powershell.exe',
-            [
-              '-NoProfile',
-              '-NonInteractive',
-              '-Command',
-              `Get-CimInstance Win32_Process -Filter "Name='claude.exe' AND CommandLine LIKE '%--session-id ${session}%'" | Select-Object -ExpandProperty ProcessId`,
-            ],
-            { windowsHide: true, encoding: 'utf8', timeout: 10_000 },
-          ),
-        );
-        expect(pid).toBeGreaterThan(0);
+        const pid = liveClaudePid(session, '--session-id');
         const incarnation = await observedIncarnation(pid);
         if (!incarnation) throw new Error('Claude exited before transfer.');
         const capsule = readOnlyCapsule(world.home);

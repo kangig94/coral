@@ -381,7 +381,35 @@ try {
 }
 ```
 
-별도 설치한 PTY를 사용하는 Claude TUI의 입력, 취소, 재개와 종료 후 핸들 정리는 추가 검증이 필요하다.
+### 20단계 — 별도 설치한 Windows PTY의 종료 처리
+
+Windows x64에서 `@lydell/node-pty@1.2.0-beta.12`와 해당 플랫폼 바이너리를 별도 경로에 설치했다. 플러그인의 번들 구성과 기본 전송 방식인 print는 그대로다. [테스트 쓰기 보호 코드](../../vitest/coral-write-guard.cjs)가 경로 검사 중 `lstat`으로 ConPTY의 단일 클라이언트 파이프를 먼저 열어 실제 연결이 `EBUSY`로 실패했다. Windows 로컬 파이프는 파일 시스템의 심볼릭 링크 검사에서 제외했다.
+
+Windows PTY는 신호를 넘기는 종료 요청을 거부하므로 [Windows 종료 처리](../../src/providers/claude/appserver/windows-pty.ts)는 인자 없이 한 번만 `kill()`을 호출한다. 자식이 스스로 종료한 뒤에는 이미 반환된 PID로 콘솔을 조회하지 않도록 `kill()`을 호출하지 않는다. 종료 통지를 받으면 입력 파이프와 출력 워커를 정리한다. 이 버전에 공개된 정리 메서드가 없어 내부 `_agent`를 사용한다. 패키지 변경 시 [실제 ConPTY 검사](../../tests/fixtures/windows-claude-pty.mjs)를 다시 실행해야 한다.
+
+검사는 자연 종료와 종료 요청을 한 부모 프로세스에서 연이어 실행한다. 각각 Node의 `PipeWrap`과 `MessagePort` 수가 원래 값으로 돌아오고 부모 프로세스가 스스로 종료되는지 확인한다. 별도 실험에서 수정한 종료 처리를 적용한 채 한 부모에서 `node --version`을 PTY로 다섯 번 실행했다. 자식이 스스로 종료한 뒤마다 가비지 수집을 실행했지만 부모의 Windows 전체 핸들 수는 193, 196, 199, 202, 205로 증가했다. 이 수치는 실제 Claude 세션에서 측정한 값과 구분해야 한다.
+
+### 21단계 — 실제 Claude TUI 입력, 취소, 백엔드 종료 후 재개
+
+Windows x64, PowerShell 7.7.1, Node 26.10.0, Claude Code 2.1.351에서 아래 검사를 통과했다. 첫 실행과 세 번째 실행은 완료됐고 두 번째 실행은 `signal_abort`로 종료됐다. 종료 응답 직후 임시 저장소를 지울 때 `EPERM`이 발생한 사례가 있어 테스트는 coordinator와 provider 호스트가 종료된 것을 확인한 뒤 정리한다.
+
+[실제 계정 검사](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 테스트 플러그인에 PTY 패키지 두 개를 복사하고 `CORAL_CLAUDE_TRANSPORT=tui`를 지정한다. 첫 요청에서 임의의 코드를 전달한다. 두 번째 실행은 파일 읽기 직전에 멈추고 `jobs abort`로 취소한다. 백엔드와 기존 Claude 프로세스가 종료된 후 같은 작업에 `jobs send`로 세 번째 실행을 요청한다. Claude의 `--resume` 인자가 파일 읽기 훅에서 받은 세션 ID와 같은지, 첫 코드를 다시 알려 주지 않아도 결과 파일에 정확히 반환하는지 확인한다. 이 검사는 실행 도중의 추가 입력을 지원하는 print 경로와 구별된다.
+
+실제 모델 사용량이 발생한다. 아래 예시의 경로는 테스트 전용으로 준비한다. Claude Code에서 로그인과 첫 실행 설정을 마친 프로필, 해당 프로필에서 신뢰한 빈 작업 폴더, Git for Windows 및 빌드된 번들이 필요하다. 테스트는 신뢰 설정을 변경하지 않는다. 테스트 프로필과 별도 설치한 패키지는 실행 후에도 지정한 경로에 남는다.
+
+```powershell
+$env:CORAL_TEST_LIVE_CLAUDE_CONFIG = 'C:\coral-test\claude-profile'
+$env:CORAL_TEST_LIVE_CLAUDE_WORK = 'C:\coral-test\work'
+$env:CORAL_TEST_LIVE_CLAUDE_PTY = 'C:\coral-test\pty'
+try {
+    npm install --prefix $env:CORAL_TEST_LIVE_CLAUDE_PTY --no-save --no-package-lock '@lydell/node-pty@1.2.0-beta.12'
+    if ($LASTEXITCODE -ne 0) { throw 'PTY installation failed' }
+    $env:CORAL_TEST_LIVE_CLAUDE_TUI = '1'
+    npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts -t "interrupts and resumes live Claude Code"
+} finally {
+    Remove-Item Env:CORAL_TEST_LIVE_CLAUDE_TUI, Env:CORAL_TEST_LIVE_CLAUDE_CONFIG, Env:CORAL_TEST_LIVE_CLAUDE_WORK, Env:CORAL_TEST_LIVE_CLAUDE_PTY -ErrorAction SilentlyContinue
+}
+```
 
 ## 변경 전 재현 결과 (285b8b96)
 
@@ -460,7 +488,7 @@ npm.cmd run test:store-reset:integration
 - Windows 구현 후보는 [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)다. 자식이 후손을 만들기 전에 그룹 소속을 확정하고, 실행 실패 시에도 남은 프로세스를 추적한다. CLI 종료 후 계속할 작업, coordinator 교체 때 인계할 provider, 즉시 회수할 작업별로 핸들 소유자와 종료 시점을 정의한다. 공유 provider에서 작업 하나를 취소해도 다른 세션이 살아 있어야 한다. 정상 종료 요청 → 기한 경과 후 강제 회수 → 후손 부재 확인을 검증한다.
 - [저장되는 실행 기록](../../src/store/provider-operation-record.ts#L96)에도 processGroupId가 있다. POSIX 그룹과 Windows 실행 단위를 구분할 수 있도록 기록 형식과 인계 프로토콜을 검토한다. 프로세스 내부의 핸들 숫자를 영속 식별자로 사용하지 않는다. 복구 권한을 증명하지 못한 작업은 사용자에게 정리 보류 상태로 남긴다.
 - [실행 명령 변환](../../src/infra/windows-shell.ts#L5)은 단순 명령에 .cmd를 붙이고 Windows 셸 여부 검사에서 .exe까지 거부한다. [Codex](../../src/providers/codex/execution-plan.ts#L235), [Claude](../../src/providers/claude/execution-plan.ts#L297), [Claude print](../../src/providers/claude/appserver/server.ts#L329)에 영향을 준다. 실제 설치된 .exe와 npm 래퍼를 구분하고 인자 배열, 프로필 환경변수, PATH 대소문자, 공백·한글·따옴표·셸 특수문자를 보존한다. 일괄 shell=true 전환은 피한다.
-- [Claude TUI](../../src/providers/claude/appserver/server.ts#L250)는 별도 검증이 필요하다. 소스 설치의 node-pty로 Node 버전 출력과 자식 종료 이벤트를 확인했으나 실험용 부모가 남아 정리했다. 실제 Claude에서 같은 문제가 발생하는지는 미확인이다. [기존 설치별 제공 범위](../configuration.md#L430)를 기준으로 PTY 입력, 취소, 재개와 종료 후 핸들 정리를 시험한다.
+- [Claude TUI](../../src/providers/claude/appserver/server.ts#L250)는 [별도 설치한 PTY](../configuration.md#L430)로 검사한다. 한 부모 프로세스에서 자연 종료가 반복될 때 네이티브 핸들 수가 증가하는 원인은 추가 확인이 필요하다.
 
 ## 6. 플러그인과 사용자가 보는 동작
 
