@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { publishLaunchAdmission } from '#src/infra/launch-admission-record.js';
+import { tmpdir } from 'node:os';
+import { publishTestLaunchAdmission } from '#tests/helpers/launch-admission.js';
 import { probeProcessIncarnation } from '#src/infra/node-process.js';
 import { SENTINEL_TIMING } from '#src/infra/sentinel-timing.js';
 import { SupervisorLaunchMemory } from '#src/coordinator-launch/state.js';
@@ -23,14 +24,14 @@ it.each([
   { discovered: true, health: true, discoveryRecord: true },
 ])('preserves startup supervision until readiness is observed: %j', async ({ discovered, health, discoveryRecord }) => {
   vi.mocked(replacementServing).mockResolvedValue(health);
-  const runDir = mkdtempSync('/tmp/coral-startup-');
+  const runDir = mkdtempSync(join(tmpdir(), 'coral-startup-'));
   const admittedAt = Date.now();
   const admittedMonotonicMs = Number(process.hrtime.bigint() / 1000000n);
   const parent = { pid: process.ppid, incarnation: probeProcessIncarnation(process.ppid)! };
   const child = { pid: process.pid, incarnation: probeProcessIncarnation(process.pid)! };
   const build = { buildSetId: 'test-build', bundleHash: 'test-hash', flavor: 'prod' as const, version: '0.10.16' };
   const launchId = randomUUID();
-  publishLaunchAdmission(runDir, {
+  const release = publishTestLaunchAdmission(runDir, {
     version: 1,
     launchId,
     child,
@@ -91,6 +92,7 @@ it.each([
     monotonic.mockRestore();
     now.mockRestore();
     kill.mockRestore();
+    release();
     rmSync(runDir, { recursive: true, force: true });
   }
 });

@@ -5,11 +5,53 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SupervisorLaunchMemory } from '#src/coordinator-launch/state.js';
-import { listLaunchAdmissions, publishLaunchAdmission } from '#src/infra/launch-admission-record.js';
+import {
+  listLaunchAdmissions,
+  listLaunchSubjects,
+  removeAbsentLaunchSubject,
+} from '#src/infra/launch-admission-record.js';
+import { publishTestLaunchAdmission } from '#tests/helpers/launch-admission.js';
+import { acquireSharedFileLockNoRepairSync } from '#src/infra/fs-lock.js';
 import { probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
 import * as nodeProcess from '#src/infra/node-process.js';
 
 describe('namespace supervisor ownership', () => {
+  it('requires a released lifetime and excludes publication before retiring a launch', () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'coral-실행 기록-'));
+    const child = { pid: 999_998, incarnation: 'previous' as ProcessIncarnation };
+    const release = publishTestLaunchAdmission(runDir, {
+      version: 1,
+      launchId: '00000000-0000-4000-8000-000000000005',
+      child,
+      parent: { ...child, pid: 999_997 },
+      admittedAt: Date.now(),
+      purpose: 'startup',
+      build: { version: '0.10.14', buildSetId: 'build-A', bundleHash: 'hash-A', flavor: 'prod' },
+    });
+    try {
+      vi.spyOn(nodeProcess, 'probeProcessIncarnation').mockReturnValue('replacement' as ProcessIncarnation);
+      const [subject] = listLaunchSubjects(runDir);
+      expect(subject.acquisitionComplete).toBe(true);
+      expect(removeAbsentLaunchSubject(subject)).toBe(false);
+      release();
+      if (process.platform === 'win32') {
+        const publishing = acquireSharedFileLockNoRepairSync(join(runDir, 'launch-lifetimes.v1.lock'));
+        try {
+          expect(removeAbsentLaunchSubject(subject)).toBe(false);
+          expect(listLaunchSubjects(runDir)).toEqual([subject]);
+        } finally {
+          publishing();
+        }
+      }
+      expect(removeAbsentLaunchSubject(subject)).toBe(true);
+      expect(listLaunchSubjects(runDir)).toEqual([]);
+    } finally {
+      release();
+      vi.restoreAllMocks();
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps actual recovery through slot promotion until the parented successor serves', () => {
     const runDir = mkdtempSync(join(tmpdir(), 'coral-parenthood-normalization-'));
     const incarnation = 'original' as ProcessIncarnation;
@@ -17,8 +59,9 @@ describe('namespace supervisor ownership', () => {
     const predecessor = { pid: 999_995, incarnation };
     const probe = vi.spyOn(nodeProcess, 'probeProcessIncarnation').mockReturnValue(incarnation);
     vi.spyOn(nodeProcess, 'observeProcessLiveness').mockReturnValue('alive');
+    let release: (() => void) | undefined;
     try {
-      publishLaunchAdmission(runDir, {
+      release = publishTestLaunchAdmission(runDir, {
         version: 1,
         launchId: '00000000-0000-4000-8000-000000000001',
         child: predecessor,
@@ -42,6 +85,7 @@ describe('namespace supervisor ownership', () => {
       expect(state.serving(repair, child)).toBe(true);
       expect(state.read().owner.mode).toBe('supervised');
     } finally {
+      release?.();
       vi.restoreAllMocks();
       rmSync(runDir, { recursive: true, force: true });
     }
@@ -64,12 +108,13 @@ describe('namespace supervisor ownership', () => {
   });
   it('keeps an inherited child and refuses authority while its incarnation is unknown', () => {
     const runDir = mkdtempSync(join(tmpdir(), 'coral-unknown-child-'));
+    let release: (() => void) | undefined;
     const incarnation = probeProcessIncarnation(process.pid);
     if (incarnation === null) throw new Error('Test process incarnation is unavailable');
     try {
       const child = { pid: process.pid, incarnation };
       const admittedAt = Date.now();
-      publishLaunchAdmission(runDir, {
+      release = publishTestLaunchAdmission(runDir, {
         version: 1,
         launchId: '00000000-0000-4000-8000-000000000001',
         child,
@@ -96,6 +141,7 @@ describe('namespace supervisor ownership', () => {
       expect(state.reserve(state.read().owner, 'build-A', 'succession')).toBeNull();
       expect(state.reserveRepairSuccession(state.read().owner, 'build-A', child)).not.toBeNull();
     } finally {
+      release?.();
       vi.restoreAllMocks();
       rmSync(runDir, { recursive: true, force: true });
     }

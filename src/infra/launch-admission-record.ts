@@ -20,8 +20,10 @@ import { z } from 'zod';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 import {
+  acquireSharedFileLockNoRepairSync,
   createSharedFileLockSync,
   attemptExclusiveFileLockSync,
+  ensureFileLockInExistingDirectory,
   repairMalformedFileLockSync,
   type FileLockLease,
 } from './fs-lock.js';
@@ -60,7 +62,26 @@ export function launchAdmissionPath(runDir: string, launchId: string): string {
   return join(runDir, 'launch-admissions.v2', `${z.string().uuid().parse(launchId)}.json`);
 }
 
+// Windows cannot rename a directory containing an open SQLite handle.
+// Keep publication and cleanup mutually exclusive outside the moving tree.
+function lifetimeGuardPath(runDir: string): string {
+  const path = join(runDir, 'launch-lifetimes.v1.lock');
+  ensureFileLockInExistingDirectory(path);
+  return path;
+}
+
 export function publishLaunchAdmission(runDir: string, admission: LaunchAdmission): void {
+  if (process.platform !== 'win32') return publishUnderLifetimeGuard(runDir, admission);
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const release = acquireSharedFileLockNoRepairSync(lifetimeGuardPath(runDir), 5_000);
+  try {
+    publishUnderLifetimeGuard(runDir, admission);
+  } finally {
+    release();
+  }
+}
+
+function publishUnderLifetimeGuard(runDir: string, admission: LaunchAdmission): void {
   acquireLaunchLifetime(runDir, admission);
   const path = launchAdmissionPath(runDir, admission.launchId);
   const dir = join(runDir, 'launch-admissions.v2');
@@ -348,6 +369,9 @@ function removeAbsentLifetimeDirectory(subject: LifetimeDirectorySubject): boole
         launchId: randomUUID(),
         child: { pid: process.pid, incarnation },
       });
+    if (process.platform === 'win32') {
+      while (releases.length > 0) releases.pop()?.();
+    }
     if (pending === undefined) {
       mkdirSync(dirname(temporary), { recursive: true, mode: 0o700 });
       renameSync(directory, temporary);
@@ -614,6 +638,23 @@ export function observeLaunchSubject(subject: LaunchSubject): LaunchSubjectDispo
 
 /** Only the namespace lock holder calls this after independently settling the exact subject. */
 export function removeAbsentLaunchSubject(subject: LaunchSubject): boolean {
+  if (process.platform !== 'win32') return removeUnderLifetimeGuard(subject);
+  const runDir = subject.runDir ?? dirname(dirname(subject.path));
+  try {
+    const guard = attemptExclusiveFileLockSync(lifetimeGuardPath(runDir));
+    if (guard.kind !== 'acquired') return false;
+    try {
+      return removeUnderLifetimeGuard(subject);
+    } finally {
+      guard.lease();
+    }
+  } catch (error: unknown) {
+    process.stderr.write(`Coordinator lifetime guard failed: ${String(error)}\n`);
+    return false;
+  }
+}
+
+function removeUnderLifetimeGuard(subject: LaunchSubject): boolean {
   if (subject.branches !== undefined) return removeAbsentLifetimeDirectory(subject);
   const launchId = subject.admission?.launchId ?? subject.launchId;
   if (launchId === undefined) return false;
@@ -663,6 +704,11 @@ export function removeAbsentLaunchSubject(subject: LaunchSubject): boolean {
       if (inode !== undefined && lifetimePath !== undefined) {
         const current = lstatSync(lifetimePath);
         if (current.dev !== inode.dev || current.ino !== inode.ino) return false;
+      }
+      // No publisher can enter after the inode checks until the guard is released.
+      if (process.platform === 'win32') {
+        release?.();
+        release = undefined;
       }
       let jsonInode: ReturnType<typeof lstatSync> | undefined;
       try {

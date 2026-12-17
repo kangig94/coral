@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { publishLaunchAdmission } from '#src/infra/launch-admission-record.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { publishTestLaunchAdmission } from '#tests/helpers/launch-admission.js';
 import { probeProcessIncarnation } from '#src/infra/node-process.js';
 import { compareAndSwapUpgradeIntent, readUpgradeIntent } from '#src/infra/upgrade-intent.js';
 import { SENTINEL_TIMING } from '#src/infra/sentinel-timing.js';
@@ -21,7 +23,7 @@ it.each([
   { offset: null, admitted: true, elapsed: 1000, wallElapsed: 3600000 },
   { offset: null, admitted: false, elapsed: 3600000, wallElapsed: 3600000 },
 ])('supervises a precommit attempt using admission timing: %j', async ({ offset, admitted, elapsed, wallElapsed }) => {
-  const runDir = mkdtempSync('/tmp/coral-precommit-');
+  const runDir = mkdtempSync(join(tmpdir(), 'coral-precommit-'));
   const admittedAt = Date.now();
   const admittedMonotonicMs = Number(process.hrtime.bigint() / 1000000n);
   const child = { pid: process.pid, incarnation: probeProcessIncarnation(process.pid)! };
@@ -46,7 +48,7 @@ it.each([
     build,
     purpose: 'succession' as const,
   };
-  if (admitted) publishLaunchAdmission(runDir, admission);
+  const release = admitted ? publishTestLaunchAdmission(runDir, admission) : undefined;
   const attemptId = 'precommit-attempt';
   const written = await compareAndSwapUpgradeIntent(runDir, null, {
     requestId: 'upgrade',
@@ -105,6 +107,7 @@ it.each([
     monotonic.mockRestore();
     now.mockRestore();
     kill.mockRestore();
+    release?.();
     rmSync(runDir, { recursive: true, force: true });
   }
 });
