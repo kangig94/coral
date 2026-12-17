@@ -1,4 +1,5 @@
 import type { WaitCursor } from '../../jobs/wait/contract.js';
+import { startWindowsRelay, type RelayLease, type RelayTicket } from './windows-relay.js';
 import { waitSnapshotEnvelopeFits, waitSnapshotTooLarge } from '../../jobs/wait/snapshot.js';
 import { raceWithSignal } from '../../infra/promise-signal.js';
 import type { ProcessIncarnation } from '../../infra/node-process.js';
@@ -121,6 +122,7 @@ export type IpcServerOptions = {
 };
 
 export type IpcListener = {
+  relay?: RelayLease;
   readonly server: NetServer;
   readonly sockets: Set<Socket>;
   readonly compatibilityListeners?: IpcListener[];
@@ -626,7 +628,35 @@ export async function listenIpcServer(
   socketPath: string,
   compatibilitySocketPaths: readonly string[] = [],
   publishedCompatibilitySocketAddresses: readonly PublishedIpcSocketAddress[] = [],
+  inheritedRelay?: RelayTicket,
 ): Promise<ListenIpcServerResult> {
+  if (inheritedRelay && !isWindowsCoordinatorPipe(socketPath)) throw new Error('Invalid relay address');
+  if (isWindowsCoordinatorPipe(socketPath)) {
+    if (publishedCompatibilitySocketAddresses.length) throw new Error('Cannot adopt a named pipe from a filename');
+    try {
+      const routes = [...new Set([socketPath, ...compatibilitySocketPaths])].map((path) => {
+        const entry = path === socketPath ? listener : listener.createCompatibilityListener?.();
+        if (!entry?.acceptSocket || !isWindowsCoordinatorPipe(path)) throw new Error('Invalid Windows IPC listener');
+        if (entry !== listener) {
+          entry.onShutdownRecoveryAccepted = () => listener.onShutdownRecoveryAccepted?.();
+          listener.compatibilityListeners?.push(entry);
+        }
+        entry.socketPath = path;
+        return { path, server: createServer({ pauseOnConnect: true }), accept: entry.acceptSocket, entry };
+      });
+      for (const { entry, server } of routes) entry.inheritedServer = server;
+      const result = await startWindowsRelay(routes, process.argv[1], inheritedRelay);
+      if ('kind' in result) {
+        await closeIpcServer(listener);
+        return result;
+      }
+      listener.relay = result;
+      return { kind: 'bound', socketPath };
+    } catch (error) {
+      await closeIpcServer(listener);
+      throw error;
+    }
+  }
   const result = await bindSocket(listener.server, socketPath);
   if (result.kind === 'incumbent') {
     return { kind: 'incumbent', socketPath };
@@ -692,6 +722,8 @@ export async function closeIpcServer(listener: IpcListener): Promise<void> {
     });
   if (listener.inheritedServer !== undefined) await closeServer(listener.inheritedServer);
   await closeServer(listener.server);
+  listener.relay?.close();
+  listener.relay = undefined;
   if (
     process.platform !== 'win32' &&
     listener.inheritedServer !== undefined &&

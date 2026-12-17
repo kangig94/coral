@@ -1,4 +1,5 @@
 import type { Server as NetServer, Socket } from 'node:net';
+import type { RelayTicket } from '../../transport/ipc/windows-relay.js';
 
 import { closeHandle } from '../../infra/ipc-handle.js';
 import { withValidatedHandoffTarget } from '../../infra/handoff-target.js';
@@ -6,7 +7,12 @@ import type { ProcessIncarnation } from '../../infra/node-process.js';
 import { revalidateUpgradeIntentTarget, type UpgradeIntent } from '../../infra/upgrade-intent.js';
 import type { SuccessionAttemptPorts, SuccessionAttemptProcess } from '../../runtime/succession-attempt.js';
 import type { CommittedSuccessionServing } from '../../store/succession-writer-generation.js';
-import { attachInheritedIpcServer, enableInheritedIpcCleanup, type IpcListener } from '../../transport/ipc/server.js';
+import {
+  attachInheritedIpcServer,
+  enableInheritedIpcCleanup,
+  listenIpcServer,
+  type IpcListener,
+} from '../../transport/ipc/server.js';
 import type { SuccessionPreparation } from './protocol.js';
 
 export type AttemptAcknowledgment =
@@ -26,6 +32,7 @@ type AttemptMessage =
       attemptId: string;
       bootToken: string;
       socketPaths: string[];
+      relay?: RelayTicket;
       epochKey: string;
       receiptIds: string[];
       recovery: boolean;
@@ -189,7 +196,7 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
         await sendAndWait(
           { kind: 'listener', attemptId, socketPath: entry.socketPath },
           `listener-accepted:${entry.socketPath}`,
-          entry.server,
+          current.relay ? undefined : entry.server,
         );
       }
       await sendAndWait({ kind: 'listeners-complete', attemptId }, 'listeners-accepted');
@@ -223,6 +230,7 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
         });
       });
       channelState.stopForwarding = () => {
+        current.relay?.activate();
         for (const stop of stops) stop();
         channelState.stopForwarding = null;
       };
@@ -393,6 +401,7 @@ export async function createSuccessionAttemptChannel(
     attemptId,
     bootToken,
     socketPaths: claim.map((entry) => entry.socketPath),
+    ...(listener.relay ? { relay: listener.relay.ticket } : {}),
     epochKey: preparation.epochKey,
     receiptIds: preparation.receipts.map((receipt) => receipt.receiptId),
     recovery,
@@ -615,6 +624,7 @@ function handleAttemptChildMessage(
   if (message.kind === 'deadline' && !state.serving && Number.isFinite(message.at)) {
     state.deadline = message.at;
     state.windowOpen = true;
+    state.listener?.relay?.activate();
     ports.time.clearTimeout(state.deadlineTimer);
     state.deadlineTimer = ports.time.setTimeout(
       () => fail('Succession attempt exceeded its commit deadline'),
@@ -631,13 +641,19 @@ function handleAttemptChildMessage(
     state.parkedResolve?.();
     return;
   }
-  if (message.kind === 'listener' && state.listener !== null && handle !== undefined) {
+  if (message.kind === 'listener' && state.listener !== null && (handle !== undefined || state.listener.relay)) {
     if (!state.socketPaths.includes(message.socketPath) || state.adopted.has(message.socketPath)) {
       closeHandle(handle);
       fail('Succession attempt received an unclaimed IPC listener');
       return;
     }
-    const next = state.adopted.size === 0 ? state.listener : state.listener.createCompatibilityListener?.();
+    const relay = state.listener.relay;
+    const next =
+      state.adopted.size === 0
+        ? state.listener
+        : relay
+          ? state.listener.compatibilityListeners?.[state.adopted.size - 1]
+          : state.listener.createCompatibilityListener?.();
     if (next === undefined) {
       closeHandle(handle);
       fail('Succession attempt cannot adopt compatibility listener');
@@ -648,13 +664,18 @@ function handleAttemptChildMessage(
       fail('Succession attempt cannot park connections on an adopted listener');
       return;
     }
-    if (next !== state.listener) state.listener.compatibilityListeners?.push(next);
+    if (relay && (handle !== undefined || next.socketPath !== message.socketPath)) {
+      closeHandle(handle);
+      fail('Unexpected Windows relay address or listener handle');
+      return;
+    }
+    if (!relay && next !== state.listener) state.listener.compatibilityListeners?.push(next);
     state.stopParking.push(
       next.forwardConnections((socket, pendingFrameBase64) => {
         park({ socket, socketPath: message.socketPath, pendingFrameBase64 });
       }),
     );
-    attachInheritedIpcServer(next, handle as NetServer, message.socketPath);
+    if (!relay) attachInheritedIpcServer(next, handle as NetServer, message.socketPath);
     state.adopted.set(message.socketPath, next);
     send({ kind: 'listener-accepted', attemptId, socketPath: message.socketPath });
     return;
@@ -744,6 +765,11 @@ export async function receiveSuccessionAttemptChild(
     receiptIds: start.receiptIds,
     recovery: start.recovery === true,
     adoptListeners: async (current) => {
+      if (start.relay) {
+        const [primary, ...compatibility] = start.socketPaths;
+        const result = await listenIpcServer(current, primary, compatibility, [], start.relay);
+        if (result.kind !== 'bound') throw new Error('Windows relay unavailable during succession');
+      }
       state.listener = current;
       const completion = new Promise<void>((resolve, reject) => {
         state.adoptResolve = resolve;

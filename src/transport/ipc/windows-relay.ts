@@ -1,0 +1,267 @@
+import { spawn } from 'node:child_process';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createConnection, createServer, type Server, type Socket } from 'node:net';
+import { isWindowsCoordinatorPipe, secureWindowsCoordinatorPipe } from '../../infra/windows-coordinator-pipe.js';
+
+// The public pipe never changes owners during a succession. Only the
+// authenticated connections with a pending frame cross Node's IPC.
+export type RelayTicket = { lease: string; secret: string };
+type Route = { path: string; port: number };
+type Offer = { ticket: RelayTicket; routes: Route[] };
+type Result = { kind: 'bound' } | { kind: 'incumbent'; socketPath: string };
+
+const host = '127.0.0.1';
+const deadline = 5000;
+const maxPending = 128;
+
+function proof(secret: string, direction: string, nonce: Buffer, client: number, server: number): Buffer {
+  return createHmac('sha256', secret)
+    .update(JSON.stringify([direction, client, server]))
+    .update(nonce)
+    .digest();
+}
+
+// Read just the authentication bytes; a coalesced first RPC frame must remain
+// in the socket buffer for the normal framing and handover machinery.
+function readProof(socket: Socket, receive: (bytes: Buffer) => void): void {
+  const read = () => {
+    const bytes = socket.read(32) as Buffer | null;
+    if (bytes === null) return;
+    socket.off('readable', read);
+    if (bytes.length !== 32) socket.destroy();
+    else receive(bytes);
+  };
+  socket.on('readable', read);
+  read();
+}
+
+export function acceptRelayConnections(server: Server, secret: string, accept: (socket: Socket) => void): void {
+  const pending = new Set<Socket>();
+  server.on('connection', (socket: Socket) => {
+    const client = socket.remotePort;
+    const local = socket.localPort;
+    if (!client || !local || socket.remoteAddress !== host || pending.size >= maxPending) {
+      socket.destroy();
+      return;
+    }
+    pending.add(socket);
+    const drop = () => socket.destroy();
+    const release = () => pending.delete(socket);
+    socket.once('close', release);
+    socket.once('error', drop);
+    socket.setTimeout(deadline, drop);
+    const nonce = randomBytes(32);
+    socket.write(Buffer.concat([nonce, proof(secret, 'server', nonce, client, local)]));
+    readProof(socket, (response) => {
+      if (!timingSafeEqual(response, proof(secret, 'relay', nonce, client, local))) return drop();
+      socket.setTimeout(0);
+      socket.off('timeout', drop);
+      socket.off('error', drop);
+      socket.off('close', release);
+      release();
+      socket.pause();
+      accept(socket);
+    });
+  });
+}
+
+function forward(pipe: Socket, port: number, secret: string): void {
+  const tcp = createConnection({ port, host });
+  const close = () => {
+    pipe.destroy();
+    tcp.destroy();
+  };
+  pipe.once('error', close);
+  tcp.once('error', close);
+  // pipe() propagates a clean EOF after pending writes have drained.
+  pipe.once('close', () => {
+    if (!pipe.readableEnded) tcp.destroy();
+  });
+  tcp.once('close', () => {
+    if (!tcp.readableEnded) pipe.destroy();
+  });
+  tcp.setTimeout(deadline, close);
+  // Do not send a single client byte to a port that may have been reused.
+  readProof(tcp, (nonce) => {
+    readProof(tcp, (mac) => {
+      const local = tcp.localPort;
+      if (!local || !timingSafeEqual(mac, proof(secret, 'server', nonce, local, port))) return close();
+      tcp.setTimeout(0);
+      tcp.off('timeout', close);
+      tcp.write(proof(secret, 'relay', nonce, local, port));
+      pipe.pipe(tcp).pipe(pipe);
+    });
+  });
+}
+
+function listen(server: Server, path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(path, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+}
+
+function leaseProof(ticket: RelayTicket, routes: Route[], nonce: Buffer, role: 'holder' | 'relay'): Buffer {
+  return createHmac('sha256', ticket.secret)
+    .update(JSON.stringify([role, ticket.lease, routes.map((route) => route.path)]))
+    .update(nonce)
+    .digest();
+}
+
+async function publish({ ticket, routes }: Offer): Promise<void> {
+  if (!routes.length || !isWindowsCoordinatorPipe(ticket.lease)) throw new Error('Empty or invalid relay offer');
+  const leases = new Set<Socket>();
+  const control = createServer((socket) => {
+    socket.on('error', () => socket.destroy());
+    socket.setTimeout(deadline, () => socket.destroy());
+    const nonce = randomBytes(32);
+    socket.write(Buffer.concat([nonce, leaseProof(ticket, routes, nonce, 'relay')]));
+    readProof(socket, (key) => {
+      if (!timingSafeEqual(key, leaseProof(ticket, routes, nonce, 'holder'))) return socket.destroy();
+      socket.setTimeout(0);
+      leases.add(socket);
+      // A single record switches the whole claim, including legacy names.
+      // Incomplete writes never change a subset of the addresses.
+      const activate = () => {
+        const size = routes.length * 2;
+        while (socket.readableLength >= size) {
+          const update = socket.read(size) as Buffer;
+          const ports = routes.map((_, i) => update.readUInt16BE(i * 2));
+          if (ports.includes(0)) return socket.destroy();
+          routes.forEach((route, i) => {
+            route.port = ports[i];
+          });
+        }
+      };
+      socket.on('readable', activate);
+      activate();
+      socket.on('close', () => {
+        leases.delete(socket);
+        if (!leases.size && !process.connected) process.exit(0);
+      });
+      socket.write('1');
+    });
+  });
+  process.once('disconnect', () => {
+    if (!leases.size) process.exit(0);
+  });
+  await listen(control, ticket.lease);
+  secureWindowsCoordinatorPipe(ticket.lease);
+  for (const route of routes) {
+    const { path } = route;
+    if (!isWindowsCoordinatorPipe(path)) throw new Error('Invalid public pipe');
+    const server = createServer({ pauseOnConnect: true }, (socket) => forward(socket, route.port, ticket.secret));
+    try {
+      await listen(server, path);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      process.send?.({ kind: 'incumbent', socketPath: path }, () => process.exit(0));
+      return;
+    }
+    secureWindowsCoordinatorPipe(path);
+  }
+  process.send?.({ kind: 'bound' });
+}
+
+export function runWindowsRelay(): void {
+  if (process.platform !== 'win32' || !process.connected) throw new Error('Relay requires private Windows IPC');
+  const timer = setTimeout(() => process.exit(1), 15000);
+  process.once('message', (offer: Offer) => {
+    clearTimeout(timer);
+    void publish(offer).catch(() => process.exit(1));
+  });
+}
+
+export type RelayLease = { ticket: RelayTicket; activate: () => void; close: () => void };
+
+export function joinWindowsRelay(ticket: RelayTicket, routes: Route[]): Promise<RelayLease> {
+  if (!isWindowsCoordinatorPipe(ticket.lease) || !/^[0-9a-f]{64}$/u.test(ticket.secret)) {
+    throw new Error('Invalid Windows relay ticket');
+  }
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(ticket.lease);
+    let joined = false;
+    socket.on('error', () => socket.destroy());
+    socket.setTimeout(deadline, () => socket.destroy());
+    socket.once('close', () => {
+      if (!joined) reject(new Error('Windows relay lease unavailable'));
+      else process.emit('SIGTERM');
+    });
+    readProof(socket, (nonce) =>
+      readProof(socket, (mac) => {
+        if (!timingSafeEqual(mac, leaseProof(ticket, routes, nonce, 'relay'))) return socket.destroy();
+        socket.write(leaseProof(ticket, routes, nonce, 'holder'));
+        socket.once('data', (bytes) => {
+          if (bytes.toString() !== '1') return socket.destroy();
+          socket.setTimeout(0);
+          joined = true;
+          resolve({
+            ticket,
+            activate: () => {
+              const update = Buffer.alloc(routes.length * 2);
+              routes.forEach((route, i) => update.writeUInt16BE(route.port, i * 2));
+              socket.write(update);
+            },
+            close: () => {
+              joined = false;
+              socket.destroy();
+            },
+          });
+        });
+        socket.resume();
+      }),
+    );
+  });
+}
+
+export async function startWindowsRelay(
+  routes: { path: string; server: Server; accept: (socket: Socket) => void }[],
+  executable: string,
+  inherited?: RelayTicket,
+): Promise<RelayLease | { kind: 'incumbent'; socketPath: string }> {
+  const ticket = inherited ?? {
+    lease: '\\\\.\\pipe\\coral-coordinator-' + randomBytes(32).toString('hex'),
+    secret: randomBytes(32).toString('hex'),
+  };
+  const bound: Route[] = [];
+  for (const { server, accept, path } of routes) {
+    acceptRelayConnections(server, ticket.secret, accept);
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, host, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing loopback listener');
+    bound.push({ path, port: address.port });
+  }
+  if (inherited) return joinWindowsRelay(ticket, bound);
+  const child = spawn(process.execPath, [executable, '--windows-pipe-relay'], {
+    detached: true,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  try {
+    const result = await new Promise<Result>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Windows relay startup timed out')), 20000);
+      timer.unref();
+      child.once('error', reject);
+      child.once('exit', () => reject(new Error('Windows relay exited during startup')));
+      child.once('message', (message: Result) => {
+        clearTimeout(timer);
+        resolve(message);
+      });
+      child.send({ ticket, routes: bound });
+    });
+    if (result.kind === 'incumbent') return result;
+    return await joinWindowsRelay(ticket, bound);
+  } finally {
+    if (child.connected) child.disconnect();
+    child.unref();
+  }
+}
