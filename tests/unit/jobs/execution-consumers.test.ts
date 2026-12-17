@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pruneJobProgress } from '#src/jobs/progress-retention.js';
 import { ensureRetentionIndexes } from '#src/store/retention-indexes.js';
@@ -13,6 +15,8 @@ import {
   EXECUTION_JOB_ID as jobId,
   EXECUTION_NOW,
 } from '#tests/helpers/job-executions.js';
+
+const PROJECT_ROOT = resolve('/workspace');
 
 const journals: ReturnType<typeof executionHarness>[] = [];
 afterEach(() => {
@@ -112,8 +116,8 @@ describe('execution consumers', () => {
         body: {
           jobKind: 'workflow',
           owner: { kind: 'workflow', id: nested },
-          projectRoot: '/workspace',
-          cwd: '/workspace',
+          projectRoot: PROJECT_ROOT,
+          cwd: PROJECT_ROOT,
           bypassPermissions: false,
           createdAt: EXECUTION_NOW,
         },

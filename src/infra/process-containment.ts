@@ -118,6 +118,10 @@ export type ProcessContainmentObservationEnvironment = {
 /** Runtime capabilities required to reap one recorded containment. */
 export type ProcessContainmentEnvironment<Scope extends symbol> = ProcessContainmentObservationEnvironment & {
   readonly failureDomain?: FailureDomainContainment;
+  /** Only the enforcers which bound this Windows job may address it. */
+  readonly windowsJob?: (identity: RecordedContainmentIdentity) => FailureDomainContainment;
+  /** Only a wrapper which owns the last handle to its kill-on-close job. */
+  readonly terminateWindowsWrapper?: (identity: RecordedProcessIdentity) => boolean;
   /**
    * The largest recorded set this containment will act on. It is injected because "how many targets" is the
    * caller's bound, not a process-control constant — naming a provider concept here would put a domain
@@ -344,6 +348,8 @@ function observeContainment(
   containment: RecordedContainmentIdentity,
   environment: ProcessContainmentObservationEnvironment,
 ): TargetObservation {
+  // Windows returns ESRCH for a negative PID even while its leader is alive.
+  if (environment.platform === 'win32') return observeProcessIdentity(containment, environment);
   const observedIncarnation = readIncarnation(containment, environment);
   if (observedIncarnation !== null && observedIncarnation !== containment.incarnation) {
     // A mismatched incarnation proves that pid no longer identifies the recorded leader, not that every member
@@ -467,6 +473,7 @@ async function observeContainmentAsync<Scope extends symbol>(
   allowAtDeadline = false,
 ): Promise<AsyncTargetObservation> {
   const leader = await observeProcessIdentityAsync(containment, deadline, environment, allowAtDeadline);
+  if (environment.platform === 'win32') return leader;
   if (leader.kind === 'unobservable') return leader;
   if (!observationMayStart(deadline, environment, allowAtDeadline)) {
     return { kind: 'unobservable', reason: 'deadline' };
@@ -618,7 +625,11 @@ export function observeRecordedGroupMember(
     if (processes.some((identity) => observeProcessIdentity(identity, environment) === 'present')) {
       return { kind: 'alive' };
     }
-    const groupLiveness = environment.process.observeLiveness(-subject.processGroupId);
+    // Windows has no negative-PID group probe. A live proxy may still have
+    // descendants even when both recorded member identities have departed.
+    const groupLiveness = environment.process.observeLiveness(
+      environment.platform === 'win32' ? subject.processGroupId : -subject.processGroupId,
+    );
     if (groupLiveness === 'absent')
       return leafAbsent()
         ? { kind: 'absent' }
@@ -715,6 +726,7 @@ function deliverSignal<Scope extends symbol>(
   assertContainmentAuthorized(environment.signal);
   assertSignalCallWithinBounds(callStartedAt, exitDeadline, environment);
   const child = environment.knownLiveChildFor?.(identity.pid);
+  if (environment.platform === 'win32' && pid < 0) return 'authorization-refused';
   if (child === undefined && !incarnationMayAuthorizeSignal(environment.platform)) return 'authorization-refused';
   if (environment.process.observeLiveness(pid) !== 'alive') return 'not-delivered';
   environment.assertSignalAuthorized?.();
@@ -754,6 +766,20 @@ async function signalRecordedSet<Scope extends symbol>(
   let delivered = 0;
   let authorizationRefused = false;
   try {
+    if (environment.platform === 'win32' && environment.terminateWindowsWrapper) {
+      // The wrapper owns the job. Child roots are absence witnesses, never
+      // independent signal targets, even when the wrapper is already gone.
+      if (observation.containment !== 'present') return { kind: 'delivered', count: 0 };
+      environment.assertSignalAuthorized?.();
+      assertContainmentAuthorized(environment.signal);
+      const started = environment.clock.now();
+      assertSignalCallWithinBounds(started, exitDeadline, environment);
+      const terminated = environment.terminateWindowsWrapper(containment);
+      if (terminated) environment.onSignal?.({ pid: containment.pid, signal: 'SIGKILL' });
+      assertSignalCallWithinBounds(started, exitDeadline, environment);
+      if (!terminated) return { kind: 'signal-authorization-refused' };
+      return { kind: 'delivered', count: 1 };
+    }
     if (observation.containment === 'present') {
       const refreshed = await observeContainmentAsync(containment, exitDeadline, environment);
       if (refreshed.kind === 'unobservable') throwObservationFailure(refreshed.reason, 'exit deadline');
@@ -971,7 +997,12 @@ export async function reapRecordedContainment<Scope extends symbol>(
       environment.onSignal?.(effect);
     },
   };
-  const domain = environment.platform === 'linux' ? environment.failureDomain : undefined;
+  const domain =
+    environment.platform === 'win32'
+      ? environment.windowsJob?.(containment)
+      : environment.platform === 'linux'
+        ? environment.failureDomain
+        : undefined;
   const leafAbsent = createFailureDomainAbsenceObserver(domain);
   const leaf = domain?.observe();
   leafAbsent(leaf);

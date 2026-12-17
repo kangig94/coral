@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -76,15 +76,24 @@ afterEach(() => {
 
 describe('canonical work directory transport ingress', () => {
   it('distinguishes descendants from ancestors and separator-confusable siblings', () => {
-    const root = canonicalWorkDirWireSchema.parse('/repo');
+    const root = canonicalWorkDirWireSchema.parse(resolve('/repo'));
     expect(containsWorkDir(root, root)).toBe(true);
-    expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse('/repo/sub'))).toBe(true);
-    expect(containsWorkDir(canonicalWorkDirWireSchema.parse('/repo/sub'), root)).toBe(false);
-    expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse('/sibling'))).toBe(false);
-    expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse('/repo/..cache'))).toBe(true);
+    expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse(resolve('/repo/sub')))).toBe(true);
+    expect(containsWorkDir(canonicalWorkDirWireSchema.parse(resolve('/repo/sub')), root)).toBe(false);
+    expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse(resolve('/sibling')))).toBe(false);
+    expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse(resolve('/repo/..cache')))).toBe(true);
   });
 
   if (process.platform === 'win32') {
+    it('keeps UNC descendants within the same share and rejects noncanonical wire paths', () => {
+      const root = canonicalWorkDirWireSchema.parse('\\\\server\\share\\작업 공간');
+      expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse(join(root, 'sub')))).toBe(true);
+      expect(containsWorkDir(root, canonicalWorkDirWireSchema.parse('\\\\server\\other\\작업 공간'))).toBe(false);
+      for (const path of ['C:repo', '\\repo', 'C:/repo', 'C:\\repo\\..\\other']) {
+        expect(canonicalWorkDirWireSchema.safeParse(path).success).toBe(false);
+      }
+    });
+
     it('rejects a candidate on a different Windows drive', () => {
       expect(
         containsWorkDir(canonicalWorkDirWireSchema.parse('C:\\repo'), canonicalWorkDirWireSchema.parse('D:\\repo')),

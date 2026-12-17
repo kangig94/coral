@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from '../infra/sync-open-flags.js';
 import { join } from 'node:path';
 import type { Runtime } from '../runtime/ports.js';
 
@@ -21,7 +22,7 @@ function appendRecord(
   const temporary = join(dir, `.${runtime.ids.uuid()}.stage`);
   try {
     storage.writeFileSync(temporary, `${record}\n`, { flag: 'wx' });
-    const file = storage.openSync(temporary, 'r');
+    const file = storage.openSync(temporary, SYNC_OPEN_FLAGS);
     try {
       storage.fdatasyncSync(file);
     } finally {

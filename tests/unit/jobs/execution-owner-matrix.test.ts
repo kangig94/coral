@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { fixtureCanonicalWorkDir } from '#tests/helpers/canonical-work-dir.js';
 import { testConversationOpenedInput } from '#tests/helpers/session.js';
 import { currentCoralStoreFormat } from '#src/store-format.js';
@@ -18,7 +20,7 @@ import { permissiveProviderLookupPort } from '#tests/helpers/append-context.js';
 import { TEST_CODEX_BINDING } from '#tests/helpers/provider-credentials.js';
 import { newRawDatabase } from '#tests/helpers/test-db.js';
 
-const PROJECT_ROOT = '/tmp/coral-execution-owner-matrix';
+const PROJECT_ROOT = resolve('/tmp/coral-execution-owner-matrix');
 
 function createHarness() {
   const db = newRawDatabase(':memory:');

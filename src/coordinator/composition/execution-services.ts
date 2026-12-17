@@ -462,6 +462,7 @@ function createExecutionOperationReconciler(input: {
     initializeAtStartup,
   } = input;
   return new ProviderOperationReconciler({
+    platform: runtime.env.platform(),
     observation: { bootId: world.identity.instanceId, log: world.log },
     getProgressStore,
     requestContainment: (identity, cause) => {

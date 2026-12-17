@@ -21,6 +21,23 @@ async function advance(runtime: SimulationRuntime, milliseconds: number): Promis
 }
 
 describe('durable transport', () => {
+  it.each([{ stdoutPath: '/jobs/stream/../outside' }, { stderrPath: '/jobs/stream-sibling/stderr' }])(
+    'rejects scripted output outside the job directory %j',
+    async (runtimeRecord) => {
+      const runtime = new SimulationRuntime();
+      runtime.spawner.enqueueDurable({ runtimeRecord });
+      await expect(
+        runtime.spawner.launchDurable({
+          provider: 'codex',
+          command: 'fixture',
+          args: [],
+          jobDir: '/jobs/stream',
+          failureDomainName: 'job-test-1',
+        }),
+      ).rejects.toThrow('escapes job directory');
+    },
+  );
+
   it('streams durable-job progress and reports runtime metadata without sidecar files', async () => {
     const runtime = new SimulationRuntime();
     runtime.spawner.enqueueDurable({

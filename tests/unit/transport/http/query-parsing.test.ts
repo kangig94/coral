@@ -33,9 +33,10 @@ describe('transport HTTP query parsing', () => {
   });
 
   it('rebuilds InvocationContext from query params using the injected CORAL env snapshot only', () => {
-    const principal = testProjectPrincipal('/repo/project');
+    const projectRoot = fixtureCanonicalWorkDir('/repo/project');
+    const principal = testProjectPrincipal(projectRoot);
     const context = buildInvocationContextFromQuery(
-      fixtureCanonicalWorkDir('/repo/project'),
+      projectRoot,
       '/plugin/root',
       {
         CORAL_OWNER: 'transport-owner',
@@ -44,7 +45,7 @@ describe('transport HTTP query parsing', () => {
       principal,
     );
 
-    expect(context.projectRoot).toBe('/repo/project');
+    expect(context.projectRoot).toBe(projectRoot);
     expect(context.pluginRoot).toBe('/plugin/root');
     expect(context.principal).toBe(principal);
     expect(context.coralEnv).toEqual(

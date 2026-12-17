@@ -14,6 +14,7 @@ import { testIncarnation } from '#tests/helpers/process-incarnation.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
+import type * as NodeChildProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -42,9 +43,21 @@ vi.mock('#src/infra/bundle-manifest.js', async () => {
   return { ...actual, resolveStrictBundleIdentity: () => mockState.strictIdentity };
 });
 
-vi.mock('node:child_process', () => ({
-  spawn: mockState.spawn,
-}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeChildProcess>();
+  return {
+    ...actual,
+    spawn: mockState.spawn,
+    execFileSync(file: string, args: string[], options: NodeChildProcess.ExecFileSyncOptions) {
+      // The fake startup clock polls both processes hundreds of times.
+      const pid = /GetProcessById\((\d+)\)\.StartTime\.ToFileTimeUtc\(\)/u.exec(args.at(-1) ?? '')?.[1];
+      if (process.platform === 'win32' && pid && [process.pid, process.ppid].includes(Number(pid))) {
+        return String(134000000000000000n + BigInt(pid));
+      }
+      return actual.execFileSync(file, args, options);
+    },
+  };
+});
 
 vi.mock('#src/infra/coordinator-log.js', () => ({
   withCoordinatorLog: <T>(_runDir: string, launch: (stderr: number) => T): T => launch(2),

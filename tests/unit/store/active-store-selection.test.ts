@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,7 +74,15 @@ describe('active-store-selection', () => {
   it('rejects a selection record with non-private permissions', () => {
     const { runtime, selection } = harness();
     publishActiveStoreSelection(runtime, selection, publicationActuator(runtime));
-    chmodSync(resolveActiveStoreRecordPaths(runtime).selectionFile, 0o755);
+    const file = resolveActiveStoreRecordPaths(runtime).selectionFile;
+    if (process.platform === 'win32') {
+      if (!process.env.SystemRoot) throw new Error('Missing SystemRoot');
+      execFileSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), [file, '/grant', '*S-1-1-0:(R)'], {
+        windowsHide: true,
+      });
+    } else {
+      chmodSync(file, 0o755);
+    }
 
     expect(readActiveStoreSelection(runtime)).toEqual({ kind: 'rejected', failureCode: 'record_mode' });
   });

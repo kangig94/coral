@@ -29,8 +29,13 @@ function alive(pid: number): boolean {
 
 /** An unscoped process must drop the scope inside the child; see install in vitest/coral-write-guard.cjs. */
 function orphan(env: NodeJS.ProcessEnv, scoped: boolean): number {
-  const sleep = scoped ? 'sleep 600' : 'env -u CORAL_TEST_PROCESS_SCOPE sleep 600';
-  const result = spawnSync('sh', ['-c', `${sleep} >/dev/null 2>&1 & echo $!`], { env, encoding: 'utf8' });
+  // Have the orphan announce itself after env has removed the scope. A PID
+  // printed by the parent can still belong to the pre-exec, scoped child.
+  const shell = scoped ? 'sh' : 'env -u CORAL_TEST_PROCESS_SCOPE sh';
+  const result = spawnSync('sh', ['-c', `${shell} -c 'echo $$; exec sleep 600 >/dev/null 2>&1' &`], {
+    env,
+    encoding: 'utf8',
+  });
   const pid = Number(result.stdout.trim());
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error(`orphan launch failed: ${result.stderr}`);
   strays.push(pid);

@@ -13,6 +13,8 @@ function install(config) {
   const root = path.resolve(config.root);
   function canonical(value, depth = 0) {
     if (depth > 40) return;
+    // lstat opens the pipe and consumes ConPTY's only client connection.
+    if (process.platform === 'win32' && /^\\\\[.?]\\pipe\\/iu.test(value)) return;
     let current = path.parse(value).root;
     for (const part of value.slice(current.length).split(path.sep)) {
       if (!part || part === '.') continue;

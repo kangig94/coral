@@ -387,6 +387,7 @@ async function decideRecordedAbsence(
         clock.shiftMilliseconds(clock.now(), REAP_DEADLINE_MS),
         {
           failureDomain: durable.failureDomain,
+          terminateWindowsWrapper: runtime.process.terminateWindowsProcess,
           maxRecordedRoots: 0,
           clock,
           process: runtime.process,

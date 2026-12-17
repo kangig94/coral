@@ -1,13 +1,15 @@
+import { statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import process, { env as processEnv } from 'node:process';
 import type * as ClaudePty from '@lydell/node-pty';
 
 import { resolveStrictBundleIdentity } from '../../../infra/bundle-manifest.js';
 import { errorMessage, thrownErrnoCode } from '../../../infra/error-format.js';
-import { shouldUseWindowsCommandShell, windowsCommandName } from '../../../infra/windows-shell.js';
+import { resolveProviderLaunch, windowsCommandName } from '../../../infra/windows-shell.js';
 import {
   CLAUDE_BROKER_BUSY_RPC_CODE,
   ClaudeBrokerSendUnansweredError,
@@ -26,6 +28,7 @@ import {
 import type { ProviderServerShutdownResult } from '../../contract.js';
 import type { JsonRpcRequest } from '../../../infra/json-rpc.js';
 import { buildClaudeChildEnv } from './child-env.js';
+import { runWindowsPtyOwner, spawnWindowsPty, WINDOWS_PTY_MODE } from './windows-pty.js';
 import { createBrokerSession } from './broker-pool.js';
 import { PrintSessionController } from './print-controller.js';
 import { resolveClaudeTransportMode } from '../transport-mode.js';
@@ -247,13 +250,19 @@ export function createNodeClaudeChildFactory(
         { cause: error },
       );
     }
-    const child = pty.spawn('claude', buildClaudeChildArgs(options), {
+    const env = buildClaudeChildEnv(options.env);
+    const launch = resolveProviderLaunch(windowsCommandName('claude'), buildClaudeChildArgs(options), env, statSync);
+    const terminalOptions = {
       name: 'xterm-256color',
       cols: 120,
       rows: 30,
       cwd: options.cwd || undefined,
-      env: buildClaudeChildEnv(options.env),
-    });
+      env,
+    };
+    if (process.platform === 'win32') {
+      return spawnWindowsPty(fileURLToPath(import.meta.url), { ...launch, options: terminalOptions });
+    }
+    const child = pty.spawn(launch.command, launch.args, terminalOptions);
 
     const exitHandlers = new Set<
       (event: { code: number | null; signal: NodeJS.Signals | string | number | null; error?: Error }) => void
@@ -326,12 +335,19 @@ export function createNodeClaudePrintChildFactory(
   errorOutput: NodeJS.WritableStream = process.stderr,
 ): (options: SpawnClaudePrintChildOptions) => ClaudePrintChild {
   return (options: SpawnClaudePrintChildOptions): ClaudePrintChild => {
-    const command = windowsCommandName('claude');
-    const child = spawn(command, buildClaudePrintChildArgs(options), {
+    const env = buildClaudeChildEnv(options.env);
+    const launch = resolveProviderLaunch(
+      windowsCommandName('claude'),
+      buildClaudePrintChildArgs(options),
+      env,
+      statSync,
+    );
+    const child = spawn(launch.command, launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       cwd: options.cwd || undefined,
-      shell: shouldUseWindowsCommandShell(command),
-      env: buildClaudeChildEnv(options.env),
+      shell: false,
+      windowsHide: true,
+      env,
     });
 
     if (!child.stdin || !child.stdout || !child.stderr) {
@@ -479,6 +495,10 @@ export function buildClaudePrintChildArgs(options: SpawnClaudePrintChildOptions)
 }
 
 function main(): void {
+  if (process.platform === 'win32' && process.argv[2] === WINDOWS_PTY_MODE) {
+    runWindowsPtyOwner();
+    return;
+  }
   if (process.argv.length === 3 && process.argv[2] === '--print-store-reset-build-identity') {
     const identity = resolveStrictBundleIdentity();
     if (!identity.ok) {

@@ -1,3 +1,4 @@
+import { acquireEpochReader } from '../../store/epoch/directory-lock.js';
 import { sameEpoch } from '../../store/epoch/identity.js';
 import { type ResolvedStoreEpoch, STORE_LOCK_FILE_NAME } from '../../store/epoch/index.js';
 import { dirname, join } from 'node:path';
@@ -5,7 +6,6 @@ import type { Runtime } from '../../runtime/ports.js';
 import type { Database } from '../../store/db.js';
 import type { EventsRow } from '../../store/schema.js';
 import { observeResolvedStoreEpoch, inspectResolvedStoreEpochKey } from '../../store/epoch/observation.js';
-import { acquireSharedFileLockNoRepairSync } from '../../infra/fs-lock.js';
 import { observeStorePath } from '../../store/path-observation.js';
 import { decodeBody, type StoreReadContext } from '../../store/body-codec.js';
 import { jobExecutionEndedBodySchema, jobExecutionOutcomeAcceptedBodySchema } from './result.js';
@@ -62,7 +62,7 @@ export function withTerminalSource<T>(
   let release: (() => void) | null = null;
   let db: Database | null = null;
   try {
-    release = acquireSharedFileLockNoRepairSync(join(dirname(epoch.path), STORE_LOCK_FILE_NAME));
+    release = acquireEpochReader(join(dirname(epoch.path), STORE_LOCK_FILE_NAME), 'observe');
     const identity = inspectResolvedStoreEpochKey(runtime, epoch);
     if (!sameEpoch(identity, epochKey)) throw new Error('Source epoch identity cannot be confirmed');
     db = runtime.storage.openSqliteDatabaseSync(epoch.path, { readOnly: true }) as Database;

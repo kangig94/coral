@@ -9,6 +9,7 @@ import { createFailureDomain, inheritedFailureDomainRoot } from '../infra/failur
 import { type StrictBundleManifest } from '../infra/bundle-manifest.js';
 import { updateLaunchStatus } from '../infra/launch-status.js';
 import { incarnationMayAuthorizeSignal, probeProcessIncarnation } from '../infra/node-process.js';
+import { signalWindowsCoordinator } from '../infra/windows-coordinator-retirement.js';
 import { SENTINEL_TIMING } from '../infra/sentinel-timing.js';
 import { validatedExecutable } from './executable.js';
 import { type OwnerHandle } from './ownership.js';
@@ -28,6 +29,31 @@ export type RunningChild = Readonly<{
   manifest: StrictBundleManifest;
 }>;
 
+// Node maps SIGTERM to immediate termination on Windows. Keep a separate
+// deadline for a child that never reached retirement-pipe setup. Only the
+// original ChildProcess handle can be used for that fallback.
+const unavailableSince = new WeakMap<ChildProcess, number>();
+
+export function signalOwnedChild(
+  child: ChildProcess,
+  launchId: string,
+  identity: LaunchProcess,
+  signal: 'SIGTERM' | 'SIGKILL',
+  graceMs: number,
+): 'SIGTERM' | 'SIGKILL' | null {
+  if (process.platform !== 'win32' || signal === 'SIGKILL') return child.kill(signal) ? signal : null;
+  if (child.pid !== identity.pid || child.exitCode !== null || child.signalCode !== null) return null;
+  if (signalWindowsCoordinator(launchId, identity, 'SIGTERM')) {
+    unavailableSince.delete(child);
+    return 'SIGTERM';
+  }
+  const now = performance.now();
+  const since = unavailableSince.get(child) ?? now;
+  unavailableSince.set(child, since);
+  if (now - since < graceMs) return null;
+  return child.kill('SIGKILL') ? 'SIGKILL' : null;
+}
+
 export function retireOwnedChild(
   record: SupervisorLaunchMemory,
   owner: OwnerHandle,
@@ -43,8 +69,11 @@ export function retireOwnedChild(
     if (
       terminationCommitted(record, owner.current, reservation, running.identity) &&
       probeProcessIncarnation(running.identity.pid) === running.identity.incarnation
-    )
-      if (running.child.kill('SIGTERM')) record.recordTerminationDelivery(owner.current, reservation, 'SIGTERM');
+    ) {
+      const sent = signalOwnedChild(running.child, reservation.id, running.identity, 'SIGTERM', graceMs);
+      if (sent) record.recordTerminationDelivery(owner.current, reservation, sent);
+      else record.holdSignalRefusal(owner.current, reservation, running.identity);
+    }
   } catch {
     return;
   }
@@ -72,12 +101,17 @@ export function signalInheritedChild(
   signal: 'SIGTERM' | 'SIGKILL',
 ): boolean {
   const child = slot.child;
-  if (child === undefined || !record.supervisionEligible(slot) || !incarnationMayAuthorizeSignal(process.platform))
-    return false;
+  if (child === undefined || !record.supervisionEligible(slot)) return false;
+  if (signal === 'SIGKILL' && !record.terminationGraceElapsed(slot)) return false;
   if (!terminationCommitted(record, owner, slot, child) || probeProcessIncarnation(child.pid) !== child.incarnation)
     return false;
   try {
-    process.kill(child.pid, signal);
+    if (process.platform === 'win32') {
+      if (!signalWindowsCoordinator(slot.id, child, signal)) return false;
+    } else {
+      if (!incarnationMayAuthorizeSignal(process.platform)) return false;
+      process.kill(child.pid, signal);
+    }
     record.recordTerminationDelivery(owner, slot, signal);
     return true;
   } catch {
@@ -132,6 +166,10 @@ export function spawnAdmittedChild(
       {
         cwd: runDir,
         env,
+        // On Windows a non-detached child belongs to libuv's kill-on-close
+        // job. Keep the IPC channel, but let the coordinator outlive that job
+        // so its disconnect handler can nominate a replacement supervisor.
+        ...(process.platform === 'win32' ? { detached: true, windowsHide: true } : {}),
         stdio: ['ignore', 'inherit', stderr, 'ipc'],
       },
     ),
@@ -190,8 +228,9 @@ export function spawnAdmittedChild(
       const signal = current?.termDelivered === true ? 'SIGKILL' : 'SIGTERM';
       if (signal === 'SIGKILL' && !record.terminationGraceElapsed(reservation)) return;
       try {
-        if (child.kill(signal)) {
-          record.recordTerminationDelivery(owner, reservation, signal);
+        const sent = signalOwnedChild(child, reservation.id, identity, signal, SENTINEL_TIMING.graceMs);
+        if (sent) {
+          record.recordTerminationDelivery(owner, reservation, sent);
           record.clearSignalRefusal(reservation);
         } else record.holdSignalRefusal(owner, reservation, identity);
       } catch {

@@ -132,9 +132,11 @@ export interface StorageMutationPort {
   ): boolean;
   syncDirectoryDurableSync(path: string): boolean;
   chmodSync(path: string, mode: number): void;
+  setPrivateModeSync?(path: string, mode: number): void;
 }
 
 export interface StoragePort extends StorageWholeFilePort, StorageMutationPort {
+  hasPrivateFileAccessSync?(path: string): boolean;
   assertReadableSync(path: string): void;
   assertExecutableSync(path: string): void;
   observeDirectoryTraversabilitySync(path: string): DirectoryTraversability;
@@ -209,6 +211,7 @@ export interface ChildProcessLike {
   on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
   on(event: 'error', listener: (error: Error) => void): this;
   on(event: 'message', listener: (message: unknown) => void): this;
+  send?(message: object, callback: (error: Error | null) => void): boolean;
   kill(signal?: NodeJS.Signals): boolean;
   unref?(): void;
 }

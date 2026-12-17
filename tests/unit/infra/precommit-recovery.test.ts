@@ -1,8 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { publishLaunchAdmission } from '#src/infra/launch-admission-record.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { publishTestLaunchAdmission } from '#tests/helpers/launch-admission.js';
 import { probeProcessIncarnation } from '#src/infra/node-process.js';
+import * as windows from '#src/infra/windows-coordinator-retirement.js';
 import { compareAndSwapUpgradeIntent, readUpgradeIntent } from '#src/infra/upgrade-intent.js';
 import { SENTINEL_TIMING } from '#src/infra/sentinel-timing.js';
 import { SupervisorLaunchMemory } from '#src/coordinator-launch/state.js';
@@ -21,7 +24,7 @@ it.each([
   { offset: null, admitted: true, elapsed: 1000, wallElapsed: 3600000 },
   { offset: null, admitted: false, elapsed: 3600000, wallElapsed: 3600000 },
 ])('supervises a precommit attempt using admission timing: %j', async ({ offset, admitted, elapsed, wallElapsed }) => {
-  const runDir = mkdtempSync('/tmp/coral-precommit-');
+  const runDir = mkdtempSync(join(tmpdir(), 'coral-precommit-'));
   const admittedAt = Date.now();
   const admittedMonotonicMs = Number(process.hrtime.bigint() / 1000000n);
   const child = { pid: process.pid, incarnation: probeProcessIncarnation(process.pid)! };
@@ -46,7 +49,7 @@ it.each([
     build,
     purpose: 'succession' as const,
   };
-  if (admitted) publishLaunchAdmission(runDir, admission);
+  const release = admitted ? publishTestLaunchAdmission(runDir, admission) : undefined;
   const attemptId = 'precommit-attempt';
   const written = await compareAndSwapUpgradeIntent(runDir, null, {
     requestId: 'upgrade',
@@ -81,6 +84,7 @@ it.each([
     .spyOn(process.hrtime, 'bigint')
     .mockReturnValue(BigInt(admittedMonotonicMs + elapsed) * 1000000n);
   const realKill = process.kill.bind(process);
+  const retire = vi.spyOn(windows, 'signalWindowsCoordinator').mockReturnValue(true);
   const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => (signal === 0 ? realKill(pid, 0) : true));
   try {
     record.reconcileAdmissions();
@@ -99,12 +103,18 @@ it.each([
     });
     const slot = record.children().find((slot) => slot.child?.pid === child.pid)!;
     expect(record.supervisionEligible(slot)).toBe(admitted);
-    if (admitted && elapsed >= STARTUP_BUDGET_MS) expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
+    const overdue = admitted && elapsed >= STARTUP_BUDGET_MS;
+    if (overdue && process.platform === 'win32')
+      expect(retire).toHaveBeenCalledWith(admission.launchId, child, 'SIGTERM');
+    else expect(retire).not.toHaveBeenCalled();
+    if (overdue && process.platform !== 'win32') expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
     else expect(kill).not.toHaveBeenCalledWith(process.pid, 'SIGTERM');
   } finally {
     monotonic.mockRestore();
     now.mockRestore();
     kill.mockRestore();
+    retire.mockRestore();
+    release?.();
     rmSync(runDir, { recursive: true, force: true });
   }
 });

@@ -43,6 +43,7 @@ import { testProjectPrincipal } from '#tests/helpers/principal.js';
 import { providerOperationRecord } from '#tests/unit/store/provider-operation-fixtures.js';
 
 const root = fixtureCanonicalWorkDir('/workspace');
+const commandRoot = process.platform === 'win32' ? `'${root}'` : root;
 const ctx: InvocationContext = {
   projectRoot: root,
   pluginRoot: '/plugin',
@@ -488,8 +489,8 @@ describe('jobs send typed continuation refusals', () => {
       expect(output.text).toContain('This does not continue this conversation');
       expect(output.text).not.toContain('jobs wait');
       expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
-        `command=coral-cli codex --work-dir /workspace -i ${inputTokens[0] === '-' ? '-' : "'original input'"}`,
-        `command=coral-cli claude --work-dir /workspace -i ${inputTokens[0] === '-' ? '-' : "'original input'"}`,
+        `command=coral-cli codex --work-dir ${commandRoot} -i ${inputTokens[0] === '-' ? '-' : "'original input'"}`,
+        `command=coral-cli claude --work-dir ${commandRoot} -i ${inputTokens[0] === '-' ? '-' : "'original input'"}`,
       ]);
     }
     expect(h.events()).toEqual(before);
@@ -587,7 +588,7 @@ describe('jobs send typed continuation refusals', () => {
     if (code === 'profile_mismatch') expect(output).toContain('Continuation is impossible from this environment');
     else if (code === 'session_not_found') {
       expect(output).toContain('This attempt was not admitted and delivered no input.');
-      expect(output).toContain('/workspace');
+      expect(output).toContain(JSON.stringify(root));
       expect(output).not.toMatch(/command=|coral-cli|start a new|resend/iu);
     } else expect(output).toMatch(/^command=coral-cli /m);
     expect(h.events()).toEqual(before);

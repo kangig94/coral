@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync } from 'node:fs';
-import { isProjectIgnoreContext, maintainProjectIgnore } from './lib/project-ignore/index.mjs';
-import { emitProjectIgnoreResult } from './lib/project-ignore/notices.mjs';
+import { isProjectIgnoreContext, runLockedMaintenance } from './lib/project-ignore/index.mjs';
 import { isProjectIgnoreResult } from './lib/project-ignore/result.mjs';
 import {
   CONTEXT_PROBE_BUDGET_MS,
@@ -75,18 +74,5 @@ if (process.argv.slice(2).length === 1 && process.argv[2] === '--validate-result
   const contextProbeDeadlineNs = contextProbeDeadline(request.lockWrapperStartedNs);
   if (contextProbeDeadlineNs === null) process.exit(LOCK_UNAVAILABLE_EXIT_CODE);
 
-  try {
-    const result = maintainProjectIgnore({
-      projectDir: request.projectDir,
-      createSymlink: request.createSymlink,
-      context: request.projectContext,
-      contextProbeDeadlineNs,
-    });
-    if (!isProjectIgnoreResult(result)) throw new Error('invalid project-ignore result');
-    emitProjectIgnoreResult(result);
-    process.exitCode = result.status === 'complete' ? 0 : 1;
-  } catch {
-    process.stderr.write('Coral project-ignore maintenance failed before it could report a valid result.\n');
-    process.exitCode = 1;
-  }
+  process.exitCode = runLockedMaintenance(request.projectContext, request.createSymlink, contextProbeDeadlineNs);
 }

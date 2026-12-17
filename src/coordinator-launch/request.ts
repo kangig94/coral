@@ -129,6 +129,7 @@ export async function requestLegacyUpgrade(
     spawn(process.execPath, [supervisor, executable], {
       cwd: options.runDir,
       detached: true,
+      windowsHide: true,
       stdio: ['ignore', 'ignore', stderr],
       env: { ...process.env, CORAL_SENTINEL_RUN_DIR: options.runDir },
     }),

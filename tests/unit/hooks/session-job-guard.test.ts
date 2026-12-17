@@ -1,7 +1,7 @@
 import type * as ChildProcessMod from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JobAddressing } from '#src/jobs/addressing.js';
 import { JobLocationIndex } from '#src/jobs/location-index.js';
@@ -24,10 +24,17 @@ import {
 } from '#tests/helpers/job-executions.js';
 
 const state = vi.hoisted(() => ({ input: {}, exec: vi.fn() }));
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...(await importOriginal<typeof ChildProcessMod>()),
-  execFileSync: state.exec,
-}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof ChildProcessMod>();
+  return {
+    ...actual,
+    execFileSync(file: string, args: string[], options: ChildProcessMod.ExecFileSyncOptions) {
+      if (file === process.execPath && args[0]?.endsWith(join('bridge', 'coral-cli')))
+        return state.exec(file, args, options);
+      return actual.execFileSync(file, args, options);
+    },
+  };
+});
 vi.mock('../../../clients/hooks/lib/hook-utils.mjs', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readStdin: async () => JSON.stringify(state.input),
@@ -175,12 +182,14 @@ describe('session job guard', () => {
         decision: 'block',
         reason: `2 Coral job(s) launched in this session are still running with no wait attached. Run ${plainWait('job-1', 'job-2')} --all to wait for them.`,
       });
+      const bridge = join(process.cwd(), 'clients', 'bridge');
       expect(state.exec).toHaveBeenCalledWith(
-        expect.stringMatching(/clients\/bridge\/coral-cli$/),
-        ['jobs', 'list', '--mine', '--unwaited', '--json'],
+        process.execPath,
+        [join(bridge, 'coral-cli'), 'jobs', 'list', '--mine', '--unwaited', '--json'],
         expect.objectContaining({
           timeout: 2_000,
-          env: expect.objectContaining({ CORAL_OWNER: 'session-1', PATH: expect.stringContaining('/clients/bridge:') }),
+          windowsHide: true,
+          env: expect.objectContaining({ CORAL_OWNER: 'session-1', PATH: [bridge, process.env.PATH].join(delimiter) }),
         }),
       );
     },

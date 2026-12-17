@@ -11,6 +11,7 @@ import { newRawDatabase } from '#tests/helpers/test-db.js';
 import { permissiveProviderLookupPort } from '#tests/helpers/append-context.js';
 import { fixtureCanonicalWorkDir } from '#tests/helpers/canonical-work-dir.js';
 
+export const EXECUTION_PROJECT_ROOT = fixtureCanonicalWorkDir('/workspace');
 export const EXECUTION_JOB_ID = '10000000-0000-4000-8000-000000000001';
 export const OTHER_EXECUTION_JOB_ID = '10000000-0000-4000-8000-000000000002';
 export const EXECUTION_NOW = '2026-10-22T00:00:00.000Z';
@@ -25,12 +26,12 @@ export function openedJob(
   return executionInput('job.opened', {
     jobKind: 'provider',
     owner: { kind: 'provider-session', id: EXECUTION_JOB_ID },
-    projectRoot: '/workspace',
+    projectRoot: EXECUTION_PROJECT_ROOT,
     createdAt: EXECUTION_NOW,
     conversation: {
       provider: 'codex',
       binding: { provider: 'codex', kind: 'profile', binding: {} },
-      cwd: fixtureCanonicalWorkDir('/workspace'),
+      cwd: EXECUTION_PROJECT_ROOT,
       name: 'execution-order',
       bypassPermissions: false,
       retention: 'retain',

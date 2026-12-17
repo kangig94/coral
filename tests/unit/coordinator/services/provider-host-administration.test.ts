@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import type { Principal } from '#src/security/principal.js';
 import { executeCatalogRequest } from '#src/transport/dispatch.js';
 import { providerHostListRpcSpec, providerHostListV2RpcSpec } from '#src/transport/rpc/catalog.js';
@@ -13,7 +15,7 @@ import {
 } from '#src/coordinator/services/provider-host-administration.js';
 
 const fingerprint = 'a'.repeat(64);
-const workDir = canonicalWorkDirWireSchema.parse('/workspace');
+const workDir = canonicalWorkDirWireSchema.parse(resolve('/workspace'));
 
 function hostRef(instanceId: string): HostRef {
   return {

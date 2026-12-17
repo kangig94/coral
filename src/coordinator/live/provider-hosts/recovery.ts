@@ -7,6 +7,8 @@ import type {
 import type { ProviderHostEntry } from './state.js';
 import { AbortError } from '../../../runtime/abort.js';
 
+export const UNEXPECTED_HOST_EXIT = 'exited unexpectedly';
+
 class ProviderServerSpawnCleanupSettledError extends Error {
   readonly originalFailure: Error;
   readonly disposition: ProviderServerFailedSpawnCleanupTerminalDisposition;
@@ -149,7 +151,7 @@ async function initializeProviderServerHandle(
     // Starting unexpected-exit cleanup first lets its synchronous prefix retain the handle and containment
     // identities before process-death bookkeeping removes the host as an acquisition candidate.
     if (entry.closePromise === null) {
-      void options.closeEntry(entry, 'exited unexpectedly').catch(() => {});
+      void options.closeEntry(entry, UNEXPECTED_HOST_EXIT).catch(() => {});
     }
     if (instanceId !== null && entry.handle === handle && entry.instanceId === instanceId) {
       options.observeRetired(entry, instanceId);

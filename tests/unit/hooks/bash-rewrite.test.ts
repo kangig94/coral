@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { bash, gitRoot } from './_git-shell.js';
 
 import {
   BASH_REWRITE_HOOK,
@@ -15,7 +16,17 @@ import {
 
 afterEach(cleanupFixtures);
 
-const BRIDGE_DIR = join(process.cwd(), 'clients', 'bridge');
+const bridge = join(process.cwd(), 'clients', 'bridge');
+const BRIDGE_DIR = gitRoot
+  ? execFileSync(join(gitRoot, 'usr', 'bin', 'cygpath.exe'), ['-u', bridge], { encoding: 'utf8' }).trim()
+  : bridge;
+
+function runPrefix(script: string, owner?: string) {
+  return execFileSync(bash, ['--noprofile', '--norc', '-c', `PATH=/usr/bin:/bin\n${script}`], {
+    encoding: 'utf8',
+    env: { PATH: '/usr/bin:/bin', ...(owner === undefined ? {} : { CORAL_OWNER: owner }) },
+  });
+}
 
 function runBashHook(command: string, env: Record<string, string> = {}, args: string[] = []) {
   return runHook(
@@ -90,9 +101,9 @@ describe('bash-rewrite.mjs', () => {
       const config = JSON.parse(readFileSync(join(process.cwd(), 'clients', 'hooks', `${host}.json`), 'utf8')) as {
         hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
       };
-      const command = config.hooks.PreToolUse.find((entry) => entry.matcher === 'Bash')?.hooks.find((hook) =>
-        hook.command.includes('/hooks/bash-rewrite.mjs'),
-      )?.command;
+      const command = config.hooks.PreToolUse.find(
+        (entry) => entry.matcher === (host === 'claude' ? 'Bash|PowerShell' : 'Bash'),
+      )?.hooks.find((hook) => hook.command.includes('/hooks/bash-rewrite.mjs'))?.command;
       expect(command).toBeDefined();
       expect(command?.includes('--codex-requires-allow')).toBe(host === 'codex');
     }
@@ -112,7 +123,12 @@ describe('bash-rewrite.mjs', () => {
     const result = runBashHook(command, { AI_AGENT: 'codex' }, ['--codex-requires-allow']);
     const output = expectBashRewriteOutput(result).hookSpecificOutput;
     expect(output.permissionDecision).toBe('allow');
-    expect(splitPrefix(output.updatedInput.command).rest).toBe(command);
+    if (process.platform === 'win32') {
+      expect(output.updatedInput.command).toContain("'jobs' 'list'");
+      expect(output.updatedInput.command).not.toContain('export PATH');
+    } else {
+      expect(splitPrefix(output.updatedInput.command).rest).toBe(command);
+    }
   });
 
   it('does not raise a delegation timeout because its prompt mentions a wait', () => {
@@ -166,8 +182,7 @@ describe('bash-rewrite.mjs', () => {
     });
     const { prefix } = splitPrefix(expectBashRewriteOutput(result).hookSpecificOutput.updatedInput.command);
     for (const existing of [undefined, 'existing-owner', '']) {
-      const env = { PATH: '/usr/bin:/bin', ...(existing === undefined ? {} : { CORAL_OWNER: existing }) };
-      const owner = execFileSync('bash', ['-c', `${prefix}\nprintf %s "$CORAL_OWNER"`], { encoding: 'utf8', env });
+      const owner = runPrefix(`${prefix}\nprintf %s "$CORAL_OWNER"`, existing);
       expect(owner).toBe(existing ?? sessionId);
     }
     expect(splitPrefix(rewrittenCommand('coral-cli jobs')).prefix).not.toContain('CORAL_OWNER');
@@ -191,7 +206,7 @@ describe('bash-rewrite.mjs', () => {
     // a flat updatedInput leaves the original command running). Hoisting these
     // would silently disable every coral-cli rewrite under Copilot.
     expect(expectBashRewriteOutput(result).hookSpecificOutput.updatedInput.command).toContain(
-      'coral-cli kb search foo',
+      process.platform === 'win32' ? "'kb' 'search' 'foo'" : 'coral-cli kb search foo',
     );
     const flat = JSON.parse(result.stdout) as Record<string, unknown>;
     expect(flat.updatedInput).toBeUndefined();
@@ -201,12 +216,9 @@ describe('bash-rewrite.mjs', () => {
   it('puts the active bridge first on PATH for the command that follows', () => {
     const { prefix } = splitPrefix(rewrittenCommand('coral-cli kb principles'));
 
-    const path = execFileSync('bash', ['-c', `${prefix}\nprintf %s "$PATH"`], {
-      encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin' },
-    });
-
+    const path = runPrefix(`${prefix}\nprintf %s "$PATH"`);
     expect(path).toBe(`${BRIDGE_DIR}:/usr/bin:/bin`);
+    expect(runPrefix(`${prefix}\ncommand -v coral-cli`).trim()).toBe(`${BRIDGE_DIR}/coral-cli`);
   });
 
   it.each([
@@ -292,6 +304,22 @@ describe('bash-rewrite.mjs: background-task wrapping', () => {
     expect(output.updatedInput).toHaveProperty('run_in_background', true);
     expect(readdirSync(bgDir(fixture)).some((name) => name.endsWith('.launched'))).toBe(true);
     expect(output).not.toHaveProperty('permissionDecision');
+  });
+
+  it.runIf(process.platform === 'win32')('records Git Bash start and exit in the native hook directory', () => {
+    const fixture = createFixture();
+    const result = runBg(fixture, { command: 'exit 17', run_in_background: true }, 'claude');
+    const { command } = expectBashRewriteOutput(result).hookSpecificOutput.updatedInput;
+    const child = spawnSync(bash, ['--noprofile', '--norc', '-c', command], {
+      stdio: 'ignore',
+      timeout: 5000,
+    });
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(17);
+    const records = readdirSync(bgDir(fixture));
+    const id = records.find((name) => name.endsWith('.launched'))?.split('.')[0];
+    expect(records).toContain(`${id}.started`);
+    expect(records).toContain(`${id}.exited.17`);
   });
 
   it('auto-approves a Coral-only background wait', () => {

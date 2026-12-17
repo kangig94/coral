@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Statement } from '#src/store/db.js';
 import { Command } from 'commander';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -318,7 +318,7 @@ it.each([
         expect(firstSteer).toMatchObject({ state: 'unknown', conversationEvidenceFailure: true });
         expect(await f.drive(rpc.jobs.send(steerRequest, ctx))).toEqual(firstSteer);
       }
-      const outside = canonicalWorkDirWireSchema.parse('/outside');
+      const outside = canonicalWorkDirWireSchema.parse(resolve('/outside'));
       expect(
         await f.drive(
           rpc.jobs.send(

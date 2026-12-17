@@ -254,7 +254,7 @@ export function createRepairBridge(
   runDir: string,
   timing: SentinelTiming,
   startupBudgetMs: number,
-): Readonly<{ child: (launchId: string | undefined) => RepairChild | null; close: () => void }> {
+): Readonly<{ child: (launchId: string | undefined) => RepairChild | null; busy: () => boolean; close: () => void }> {
   const state: RepairBridgeState = {
     record,
     owner,
@@ -268,6 +268,7 @@ export function createRepairBridge(
   process.on('message', onMessage);
   return {
     child: (launchId) => (launchId === undefined ? null : (state.children.get(launchId) ?? null)),
+    busy: () => state.starting || state.children.size > 0,
     close: () => process.off('message', onMessage),
   };
 }

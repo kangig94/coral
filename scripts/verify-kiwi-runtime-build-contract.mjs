@@ -15,6 +15,7 @@ import {
   CURRENT_STRICT_BUNDLE_MANIFEST_FILE,
   LEGACY_CLI_BUNDLE_FILE,
   SUCCESSION_CAPABILITIES_FILE,
+  WINDOWS_CLI_LAUNCHER,
 } from '../src/infra/bundle-manifest-address.ts';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -24,6 +25,7 @@ const expectedBuildFiles = new Set([
   'coral-sentinel.cjs',
   CLI_BUNDLE_FILE,
   LEGACY_CLI_BUNDLE_FILE,
+  WINDOWS_CLI_LAUNCHER,
   'coral-claude-appserver.cjs',
   'coral-durable-wrapper.cjs',
   'package.json',

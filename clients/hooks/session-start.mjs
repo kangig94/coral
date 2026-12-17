@@ -54,6 +54,7 @@ function spawnBackend(pluginRoot) {
     if (!existsSync(sentinel)) return;
     const child = spawn(process.execPath, [sentinel, backendBin], {
       detached: true,
+      windowsHide: true,
       stdio: ['ignore', 'ignore', stderr],
       env: { ...process.env, CORAL_STARTUP_ATTEMPT_ID: randomUUID(), CORAL_SENTINEL_RUN_DIR: runDir },
     });
@@ -226,6 +227,7 @@ function runProjectIgnoreMaintenance(projectDir, createSymlink) {
     if (createSymlink) args.push('--create-symlink');
     const result = spawnSync(process.execPath, args, {
       encoding: 'utf-8',
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: SPAWN_TIMEOUT_MS,
       maxBuffer: 16 * 1024,

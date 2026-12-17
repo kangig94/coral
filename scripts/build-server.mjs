@@ -14,6 +14,7 @@ import {
   LEGACY_CLI_BUNDLE_FILE,
   SUCCESSION_CAPABILITIES_FILE,
   SUCCESSION_CAPABILITY_VERSION,
+  WINDOWS_CLI_LAUNCHER,
 } from '../src/infra/bundle-manifest-address.ts';
 
 const { storeEpochHookSource } = await import('../dist/store/epoch/index.js');
@@ -45,7 +46,7 @@ const { flavor, release } = parseArgs(process.argv.slice(2));
 const buildSetId = randomUUID();
 // Debug-only simulation must keep compiling against production source and must
 // stay sealed from concrete provider/bootstrap implementations.
-execFileSync('node', ['scripts/check-simulation.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['scripts/check-simulation.mjs'], { stdio: 'inherit' });
 
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
 
@@ -190,6 +191,12 @@ const cliBuild = await esbuild.build({
 chmodSync(`clients/build/${CLI_BUNDLE_FILE}`, 0o755);
 copyFileSync(`clients/build/${CLI_BUNDLE_FILE}`, `clients/build/${LEGACY_CLI_BUNDLE_FILE}`);
 chmodSync(`clients/build/${LEGACY_CLI_BUNDLE_FILE}`, 0o755);
+// Release bundles are built on Linux too. Keep the launcher ASCII with CRLF
+// and leave node as the last command so cmd propagates its exit status.
+writeFileSync(
+  join('clients', 'build', WINDOWS_CLI_LAUNCHER),
+  `@echo off\r\nsetlocal DisableDelayedExpansion\r\nnode.exe "%~dp0${CLI_BUNDLE_FILE}" %*\r\n`,
+);
 // The CLI file is extensionless; this keeps Node reading it as CommonJS even under the repo's
 // `"type": "module"` package.json.
 writeFileSync('clients/build/package.json', `${JSON.stringify({ type: 'commonjs' })}\n`);
@@ -356,6 +363,7 @@ if (release) {
     'coral-sentinel.cjs',
     CLI_BUNDLE_FILE,
     LEGACY_CLI_BUNDLE_FILE,
+    WINDOWS_CLI_LAUNCHER,
     'coral-claude-appserver.cjs',
     'coral-durable-wrapper.cjs',
     'package.json',

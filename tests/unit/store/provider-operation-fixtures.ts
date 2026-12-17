@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
 import {
   providerOperationRecordSchema,
@@ -40,19 +42,19 @@ export function providerOperationRecord(
         instanceId: proxyInstanceId,
         pid: 101,
         incarnation: testIncarnation(1_000),
-        controlEndpoint: '/tmp/coral-proxy.sock',
+        controlEndpoint: resolve('/tmp/coral-proxy.sock'),
       },
       guardian: {
         instanceId: uuid(5),
         pid: 102,
         incarnation: testIncarnation(1_001),
-        controlEndpoint: '/tmp/coral-guardian.sock',
+        controlEndpoint: resolve('/tmp/coral-guardian.sock'),
       },
       reaper: {
         instanceId: uuid(6),
         pid: 103,
         incarnation: testIncarnation(1_002),
-        controlEndpoint: '/tmp/coral-reaper.sock',
+        controlEndpoint: resolve('/tmp/coral-reaper.sock'),
       },
       containment: {
         pid: 101,

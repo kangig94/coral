@@ -18,6 +18,7 @@ import { hostRefFromEntry, type HostStatsState, type ProviderHostEntry, type Pro
  * rehydration is paid per turn either way.
  */
 const DEFAULT_BROKER_IDLE_MS = 30_000;
+export const HOST_IDLE_TIMEOUT = 'idle timeout expired';
 const MIN_OUTSTANDING_PIN_DIAGNOSTIC_MS = 1_000;
 
 export function parseIdleTimeoutMs(raw: string | undefined): number {
@@ -193,7 +194,7 @@ export function maybeArmIdleTimer(
     if (!canCloseIdleHost(entry, options.entries, options.carrierBlocksRetirement)) {
       return;
     }
-    void options.closeProviderServerEntry(entry, 'idle timeout expired').catch(() => {});
+    void options.closeProviderServerEntry(entry, HOST_IDLE_TIMEOUT).catch(() => {});
   }, options.idleTimeoutMs);
   entry.idleTimer.unref?.();
 }

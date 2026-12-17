@@ -5,13 +5,13 @@ import {
   CORAL_PROCESS_ENV_KEYS,
   CORAL_TURN_ENV_KEYS,
   environmentLayer,
+  exactPreflightCommand,
   EXECUTION_ENV_ALLOWLIST,
   filterEnvironmentValues,
   hostExecutionLifetime,
   type EnvironmentLayer,
   type ProviderExecutionPlan,
 } from '../execution-plan.js';
-import { shouldUseWindowsCommandShell, windowsCommandName } from '../../infra/windows-shell.js';
 import { CODEX_ALLOWED_REQUEST_ENV_KEYS, CODEX_PROTECTED_REQUEST_ENV_KEYS } from './credential-policy.js';
 import type { ProviderContinuityBlob } from '../../jobs/conversation/continuity.js';
 import { resolveCodexHostCwd } from './request-mapping.js';
@@ -231,14 +231,6 @@ export function buildCodexPreflightRuntime(
     time: input.time,
     access: input.access,
     cwd: input.cwd,
-    runExact: (command, args, options = {}) => {
-      const compiledCommand = windowsCommandName(command, input.platform);
-      return input.process.exec(compiledCommand, args, {
-        ...options,
-        cwd: input.cwd,
-        env: { ...exactEnv },
-        ...(input.platform === 'win32' ? { shell: shouldUseWindowsCommandShell(compiledCommand, input.platform) } : {}),
-      });
-    },
+    runExact: exactPreflightCommand(input, exactEnv),
   };
 }

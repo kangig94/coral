@@ -1,4 +1,5 @@
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type * as NodeOs from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { coordinatorPaths } from '#src/infra/path/coordinator.js';
 import { hashToken } from '#src/infra/hash.js';
 import { createRealRuntime } from '#src/runtime/real.js';
+import { hasWindowsPrivateFileAccess } from '#src/infra/windows-private-access.js';
 import type { DiscoveryWriterRuntime } from '#src/infra/backend-discovery.js';
 
 const mockState = vi.hoisted(() => ({
@@ -52,6 +54,29 @@ function makeDiscoveryRuntime(flavor: 'prod' | 'dev'): DiscoveryWriterRuntime {
 }
 
 describe('coordinator discovery', () => {
+  it.runIf(process.platform === 'win32')('refuses a private file once another principal has read access', () => {
+    const directory = makeHome();
+    const runtime = makeDiscoveryRuntime('prod');
+    runtime.storage.setPrivateModeSync?.(directory, 0o700);
+    const path = join(directory, 'private.txt');
+    writeFileSync(path, 'test');
+    expect(hasWindowsPrivateFileAccess(path)).toBe(true);
+    const grant = `
+      $ErrorActionPreference = 'Stop'
+      $item = [IO.FileInfo]::new($env:CORAL_TEST_FILE)
+      $acl = $item.GetAccessControl()
+      $group = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($group,'Read','Allow'))
+      $item.SetAccessControl($acl)
+    `;
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', grant], {
+      env: { ...process.env, CORAL_TEST_FILE: path },
+      windowsHide: true,
+      timeout: 5000,
+    });
+    expect(hasWindowsPrivateFileAccess(path)).toBe(false);
+  });
+
   it('round-trips a discovery record through read/write', async () => {
     makeHome();
     const { readDiscoveryRecordDisposition, writeDiscoveryRecord } = await importDiscovery();
@@ -76,6 +101,9 @@ describe('coordinator discovery', () => {
       runtime,
     );
 
+    if (process.platform === 'win32') {
+      expect(hasWindowsPrivateFileAccess(runtime.paths.coral.coordinator.infoFile)).toBe(true);
+    }
     expect(readDiscoveryRecordDisposition(runtime)).toMatchObject({
       kind: 'record',
       record: {
@@ -431,7 +459,7 @@ describe('coordinator discovery', () => {
   });
 
   it.each(['configured', 'system'] as const)(
-    'publishes the v0.10.0 fallback socket for a long state root using the %s temp directory',
+    'publishes the legacy address for a long state root with the %s temp directory',
     async (tempSource) => {
       const home = makeHome();
       mockState.home = join(home, 'long'.repeat(30));
@@ -441,7 +469,12 @@ describe('coordinator discovery', () => {
       const runtime = makeDiscoveryRuntime('prod');
       const paths = coordinatorPaths('prod');
       const candidate = paths.legacySocketPath;
-      expect(Buffer.byteLength(candidate, 'utf8')).toBeGreaterThanOrEqual(108);
+      if (process.platform === 'win32') {
+        expect(candidate).toMatch(/^\\\\\.\\pipe\\coral-coordinator-[a-f0-9]{64}$/u);
+        expect(candidate).not.toBe(paths.socketPath);
+      } else {
+        expect(Buffer.byteLength(candidate, 'utf8')).toBeGreaterThanOrEqual(108);
+      }
 
       expect(
         writeBackendInfo(
@@ -465,7 +498,9 @@ describe('coordinator discovery', () => {
 
       const legacy = JSON.parse(readFileSync(paths.legacyInfoFile, 'utf-8')) as { socketPath: string };
       const temp = tempSource === 'configured' ? configuredTemp : tmpdir();
-      expect(legacy.socketPath).toBe(join(temp, `coral-prod-${hashToken(candidate, 8)}.sock`));
+      expect(legacy.socketPath).toBe(
+        process.platform === 'win32' ? candidate : join(temp, `coral-prod-${hashToken(candidate, 8)}.sock`),
+      );
     },
   );
 

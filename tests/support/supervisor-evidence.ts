@@ -30,6 +30,9 @@ type EvidenceSlot = {
 
 /** The process holding the launch lock, read from the kernel's lock table so observation never contends. */
 function launchLockHolder(runDir: string): { pid: number; incarnation: ProcessIncarnation } | null {
+  // Only Linux exposes /proc/locks. Preserve the launch and upgrade records
+  // in failure diagnostics even when we cannot independently prove ownership.
+  if (process.platform !== 'linux') return null;
   let inode: bigint;
   let device: bigint;
   try {

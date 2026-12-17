@@ -18,7 +18,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pruneJobExports, readExportJobState, type ExportJobRetentionState } from '#src/jobs/export-retention.js';
 import { JobLocationIndex } from '#src/jobs/location-index.js';
 import { createRetentionFixture, RETENTION_CUTOFF, RETENTION_NOW } from '#tests/helpers/storage-retention.js';
@@ -1040,7 +1040,7 @@ describe('retired legacy exports', () => {
         sessionId: 's',
         provider: 'claude',
         projectRoot: '/w/p',
-        workDir: canonicalWorkDirWireSchema.parse('/w/p'),
+        workDir: canonicalWorkDirWireSchema.parse(resolve('/w/p')),
         backendNamespace: 't',
         jobKind: 'provider',
         phase: 'completed',

@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { vi } from 'vitest';
 
@@ -109,7 +109,7 @@ export function conversationRetentionHarness(
       log: (message) => logs.push(message),
     });
   let reactor = createReactor();
-  const manager = new ConversationManager('/workspace', runtime, commitEvents, h.db);
+  const manager = new ConversationManager(resolve('/workspace'), runtime, commitEvents, h.db);
   const read = (jobId = EXECUTION_JOB_ID) => {
     const entry = readProjectionJobConversation(h.db, jobId);
     if (entry === null) throw new Error(`Expected conversation ${jobId}.`);

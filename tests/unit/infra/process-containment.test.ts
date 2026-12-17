@@ -249,6 +249,15 @@ describe('recorded process containment', () => {
 });
 
 describe('recorded leaf containment evidence', () => {
+  it('does not interpret Windows negative PID ESRCH as proof that a live proxy disappeared', () => {
+    const { environment, observedPids } = createFakeEnvironment(
+      { groupAlive: false, leaderAlive: true, providerRootAlive: false },
+      { platform: 'win32' },
+    );
+    expect(observeRecordedContainment({ ...containment, childRoot: null }, environment).kind).toBe('alive');
+    expect(observedPids).not.toContain(-containment.processGroupId);
+  });
+
   function setup(observation: FailureDomainObservation, platform: NodeJS.Platform = 'linux') {
     const fake = createFakeEnvironment(
       { groupAlive: false, leaderAlive: false, providerRootAlive: false },

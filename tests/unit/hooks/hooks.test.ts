@@ -10,7 +10,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, toNamespacedPath } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -47,22 +48,63 @@ function coralProjectDir(homeDir: string, source: string): string {
   return join(homeDir, '.coral', 'projects', source.replace(/\//g, '-'));
 }
 
+describe.runIf(process.platform === 'win32')('Windows project-ignore ownership', () => {
+  function setup() {
+    const { root, projectRoot } = createFixture();
+    initGitRepo(projectRoot, 'https://github.com/acme/repo.git');
+    const lock = join(root, '.coral', 'staging', 'project-ignore.maintenance.lock');
+    const ignore = join(projectRoot, '.gitignore');
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(ignore, 'dist/\n.claude/coral\n');
+    const owner = join(dirname(SESSION_START_HOOK), 'project-ignore-owner.mjs');
+    const run = () => runHook(owner, {}, { HOME: root }, ['--project-dir', projectRoot]);
+    return { lock, ignore, run };
+  }
+
+  it('refuses a competing owner and flushes the publication and its parent on retry', () => {
+    const { lock, ignore, run } = setup();
+    const db = new DatabaseSync(toNamespacedPath(lock));
+    try {
+      db.exec('BEGIN EXCLUSIVE');
+      expect(run().status).toBe(75);
+      expect(readFileSync(ignore, 'utf8')).toBe('dist/\n.claude/coral\n');
+    } finally {
+      db.close();
+    }
+    const first = run();
+    expect(first.status, first.stderr).toBe(0);
+    expect(JSON.parse(first.stdout)).toMatchObject({
+      status: 'complete',
+      artifacts: { rootIgnoreRetraction: { state: 'published', durability: { state: 'synced' } } },
+    });
+    expect(readFileSync(ignore, 'utf8')).toBe('dist/\n');
+    expect(readdirSync(join(dirname(lock), 'project-ignore'))).toEqual([]);
+    expect(run().status).toBe(0);
+  });
+
+  it('refuses a symlink instead of opening the target as a lock database', () => {
+    const { lock, ignore, run } = setup();
+    symlinkSync(ignore, lock);
+    expect(run().status).toBe(69);
+    expect(readFileSync(ignore, 'utf8')).toBe('dist/\n.claude/coral\n');
+  });
+});
+
 describe('Coral start hook registration', () => {
   it.each([
     { host: 'claude', event: 'SessionStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 5 },
     { host: 'claude', event: 'SubagentStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 3 },
     { host: 'codex', event: 'SessionStart', matcher: '*', rootVar: 'PLUGIN_ROOT', timeout: 5 },
-    { host: 'copilot', event: 'SessionStart', matcher: undefined, rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 5 },
+    { host: 'copilot', event: 'SessionStart', matcher: undefined, rootVar: 'COPILOT_PLUGIN_ROOT', timeout: 5 },
   ])('registers coral-start.mjs on $host $event', ({ host, event, matcher, rootVar, timeout }) => {
     const manifest = JSON.parse(
       readFileSync(new URL(`../../../clients/hooks/${host}.json`, import.meta.url), 'utf8'),
     ) as { hooks: Record<string, { matcher?: string; hooks: unknown[] }[]> };
     const group = manifest.hooks[event]?.find((entry) => entry.matcher === matcher);
-    const pluginRoot = '${' + rootVar + '}';
     const commands = group?.hooks ?? [];
     expect(commands).toContainEqual({
       type: 'command',
-      command: `test -d "${pluginRoot}" || exit 0; node "${pluginRoot}/hooks/coral-start.mjs"`,
+      command: expect.stringMatching(new RegExp(`process[.]env[.]${rootVar}\\b.* [.]/hooks/coral-start[.]mjs$`)),
       [host === 'copilot' ? 'timeoutSec' : 'timeout']: timeout,
     });
   });

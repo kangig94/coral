@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -19,16 +19,20 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { observeProcessLiveness, probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
+import { terminateWindowsProcess } from '#src/infra/windows-coordinator-retirement.js';
 import {
   CORAL_MAX_PROVIDER_PROXY_SETS_ENV,
   CORAL_PROVIDER_PROXY_SET_IDLE_MS_ENV,
 } from '#src/coordinator/services/provider-proxy-set/capacity.js';
 import { readHandoffCapsuleFile } from '#src/provider-proxy/handoff-capsule.js';
+import { GUARDIAN_CONSTRUCTION_CONTAINMENT_SETTLED_EXIT_CODE } from '#src/provider-proxy/protocol.js';
 import { createRealRuntime } from '#src/runtime/real.js';
 import {
   assertBuildArtifactsAvailable,
   coordinatorFilesForHome,
   createPluginFixture,
+  installNpmCodexFixture,
+  providerFixtureEnv,
   spawnCoordinator,
   stopCoordinator,
   storeDbPathForHome,
@@ -81,7 +85,7 @@ afterEach(async () => {
   const proxyRoles = homes.splice(0).flatMap(proxyRoleProcesses);
   for (const coordinator of coordinators.splice(0)) await stopCoordinator(coordinator);
   await stopRecordedProcesses([...proxyRoles, ...codexProcesses.splice(0)], 'SIGKILL', 30_000);
-  for (const root of roots.splice(0).reverse()) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0).reverse()) rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
 function testScopeRoot(unit: string, supervisorPid: number | undefined): string | null {
@@ -130,15 +134,18 @@ function createWorld(env: Record<string, string> = {}): World {
     join(home, '.codex', 'auth.json'),
     JSON.stringify({ tokens: { access_token: 'fake-access-token', account_id: 'fake-account-id' } }),
   );
-  copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'cwd-gated-codex-appserver.cjs'), join(binDir, 'codex'));
-  chmodSync(join(binDir, 'codex'), 0o755);
+  const fixture = join(process.cwd(), 'tests', 'fixtures', 'cwd-gated-codex-appserver.cjs');
+  if (process.platform === 'win32') {
+    installNpmCodexFixture(binDir, fixture);
+  } else {
+    copyFileSync(fixture, join(binDir, 'codex'));
+    chmodSync(join(binDir, 'codex'), 0o755);
+  }
   return {
     fixture: createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled' }),
     home,
     env: {
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
-      CODEX_HOME: join(home, '.codex'),
-      CLAUDE_CONFIG_DIR: join(home, '.claude'),
+      ...providerFixtureEnv(home, binDir),
       CORAL_BROKER_IDLE_MS: '200',
       [CORAL_MAX_PROVIDER_PROXY_SETS_ENV]: String(PROXY_SET_SLOTS),
       ...env,
@@ -159,7 +166,9 @@ async function runCli(
     CORAL_SESSION_ID: _sessionId,
     ...topLevelEnv
   } = process.env;
-  const child = spawn('node', [join(world.fixture.root, 'bridge', 'coral-cli'), ...args], {
+  const child = spawn(process.execPath, [join(world.fixture.root, 'bridge', 'coral-cli'), ...args], {
+    windowsHide: true,
+    timeout: 120000,
     cwd,
     env: { ...topLevelEnv, HOME: world.home, TMPDIR: world.home, ...world.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -176,6 +185,24 @@ async function runCli(
 }
 
 function parentPid(pid: number): number {
+  if (process.platform === 'win32') {
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing fixture PID');
+    const parent = Number(
+      execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop).ParentProcessId`,
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 5000 },
+      ),
+    );
+    if (!Number.isSafeInteger(parent) || parent <= 0)
+      throw new Error(`Cannot determine the parent of fixture pid=${pid}`);
+    return parent;
+  }
   return Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.split(' ')[1]);
 }
 
@@ -200,10 +227,13 @@ function codexAccount(world: World, account: string | null): Readonly<Record<str
 async function launchHeldJob(
   world: World,
   account: string | null = null,
+  previousWorkDir?: string,
 ): Promise<Readonly<{ workDir: string; jobId: string; codexPid: number }>> {
-  const workDir = mkdtempSync(join(tmpdir(), 'coral-local-host-work-'));
-  roots.push(workDir);
-  workDirs.push(workDir);
+  const workDir = previousWorkDir ?? mkdtempSync(join(tmpdir(), 'coral-local-host-work-'));
+  if (previousWorkDir === undefined) {
+    roots.push(workDir);
+    workDirs.push(workDir);
+  } else rmSync(join(workDir, 'running'));
   writeFileSync(join(workDir, 'prompt.txt'), 'Hold the turn until released.');
   const output = await runCli(
     world,
@@ -213,13 +243,71 @@ async function launchHeldJob(
   );
   const jobId = output.match(/command=coral-cli jobs wait ([0-9a-f-]{36})\b/u)?.[1];
   if (jobId === undefined) throw new Error(`Launch reported no job id: ${output}`);
-  await waitForCondition(() => existsSync(join(workDir, 'running')), 60_000);
+  // Report a terminal launch failure directly instead of timing out on a
+  // marker that only a successfully initialized fixture can write.
+  const db = new DatabaseSync(storeDbPathForHome(world.home, 'prod'), { readOnly: true });
+  try {
+    const job = db.prepare('SELECT phase, terminal FROM projection_jobs WHERE job_id = ?');
+    await waitForCondition(() => {
+      if (existsSync(join(workDir, 'running'))) return true;
+      const row = job.get(jobId);
+      if (row?.terminal) throw new Error(`Held job ended before provider startup (${row.phase}): ${row.terminal}`);
+      return false;
+    }, 60_000);
+  } finally {
+    db.close();
+  }
   const codexPid = Number(readFileSync(join(workDir, 'running'), 'utf8'));
   codexProcesses.push({ pid: codexPid, incarnation: probeProcessIncarnation(codexPid) });
   return { workDir, jobId, codexPid };
 }
 
 describe('coordinator-local provider host retirement', () => {
+  it.runIf(process.platform === 'win32')(
+    'falls back locally after proxy startup failure and reuses the slot',
+    async () => {
+      assertBuildArtifactsAvailable();
+      const world = createWorld({ [CORAL_MAX_PROVIDER_PROXY_SETS_ENV]: '1', CORAL_KB_ENABLE: '0' });
+      const preloader = join(world.home, 'fail-proxy.cjs');
+      const attempts = join(world.home, 'attempts.jsonl');
+      // The same unmodified backend bundle runs all roles. Fail only the first proxy before it opens control.
+      copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'fail-first-proxy.cjs'), preloader);
+      const coordinator = spawnCoordinator({
+        fixture: world.fixture,
+        home: world.home,
+        tempRoots: roots,
+        env: { ...world.env, NODE_OPTIONS: '--require=' + JSON.stringify(preloader) },
+      });
+      coordinators.push(coordinator);
+      const coordinatorPid = (await waitForDiscoveryRecord(world.home, 'prod', 15000)).pid;
+      const local = await launchHeldJob(world);
+      const failed = readFileSync(attempts, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { role: string; pid: number });
+      expect(failed.map((r) => r.role).sort()).toEqual([
+        '--provider-guardian',
+        '--provider-proxy',
+        '--provider-reaper',
+      ]);
+      expect(Number(readFileSync(join(world.home, 'guardian-exit'), 'utf8'))).toBe(
+        GUARDIAN_CONSTRUCTION_CONTAINMENT_SETTLED_EXIT_CODE,
+      );
+      expect(hostOwnerPid(local.codexPid)).toBe(coordinatorPid);
+      await waitForCondition(() => failed.every(({ pid }) => observeProcessLiveness(pid) === 'absent'), 30000);
+      writeFileSync(join(local.workDir, 'release'), '');
+      expect(await runCli(world, local.workDir, ['jobs', 'wait', local.jobId])).toContain('completed');
+      await waitForCondition(() => observeProcessLiveness(local.codexPid) === 'absent', 15000);
+      const next = await launchHeldJob(world);
+      const proxy = proxyRoleProcesses(world.home).find((role) => role.leaf.endsWith('/proxy'));
+      expect(proxy).toBeDefined();
+      expect(hostOwnerPid(next.codexPid)).toBe(proxy?.pid);
+      writeFileSync(join(next.workDir, 'release'), '');
+      expect(await runCli(world, next.workDir, ['jobs', 'wait', next.jobId])).toContain('completed');
+    },
+    180000,
+  );
+
   it('should retire a local-placement codex host once its finished job is terminal', async () => {
     assertBuildArtifactsAvailable();
     const world = createWorld();
@@ -305,12 +393,97 @@ describe('provider proxy set sharing', () => {
       hostOwnerPid(first.codexPid),
     );
     expect(second.codexPid).not.toBe(first.codexPid);
-    expect(realpathSync(`/proc/${first.codexPid}/cwd`)).toBe(realpathSync(first.workDir));
-    expect(realpathSync(`/proc/${second.codexPid}/cwd`)).toBe(realpathSync(second.workDir));
+    for (const job of [first, second]) {
+      const cwd =
+        process.platform === 'win32' ? readFileSync(join(job.workDir, 'cwd'), 'utf8') : `/proc/${job.codexPid}/cwd`;
+      expect(realpathSync(cwd)).toBe(realpathSync(job.workDir));
+    }
   }, 180_000);
 });
 
-for (const placement of ['proxy', 'local']) {
+async function expectFailedHostJob(db: DatabaseSync, jobId: string, placement: 'local' | 'proxy'): Promise<void> {
+  const job = db.prepare('SELECT phase, finishing, terminal FROM projection_jobs WHERE job_id = ?');
+  await vi.waitFor(
+    () => expect(job.get(jobId)).toMatchObject({ phase: 'error', finishing: 0, terminal: expect.any(String) }),
+    { timeout: 30_000 },
+  );
+  const terminal = JSON.parse(String(job.get(jobId)?.terminal)) as {
+    outcome: { kind: string; code?: number; note?: string; causeRef: { seq: number } };
+  };
+  if (placement === 'local') {
+    expect(terminal.outcome).toMatchObject({
+      kind: 'provider_exit',
+      code: 1,
+      note: expect.stringContaining(process.platform === 'win32' ? 'exited unexpectedly (exit ' : 'SIGKILL'),
+    });
+  } else {
+    expect(terminal.outcome.kind).toBe('failed');
+    expect(db.prepare('SELECT type FROM events WHERE seq = ?').get(terminal.outcome.causeRef.seq)).toMatchObject({
+      type: 'job.provider_failed',
+    });
+  }
+}
+
+it.runIf(process.platform === 'win32').each(['local', 'proxy'] as const)(
+  'replaces a killed Windows %s host mid-turn without disturbing the active proxy session',
+  async (placement) => {
+    assertBuildArtifactsAvailable();
+    const world = createWorld({ [CORAL_MAX_PROVIDER_PROXY_SETS_ENV]: '1', CORAL_KB_ENABLE: '0' });
+    const coordinator = spawnCoordinator({
+      fixture: world.fixture,
+      home: world.home,
+      tempRoots: roots,
+      env: world.env,
+    });
+    coordinators.push(coordinator);
+    const coordinatorPid = (await waitForDiscoveryRecord(world.home, 'prod', 15000)).pid;
+    const sibling = await launchHeldJob(world);
+    const account = placement === 'local' ? 'local' : null;
+    const doomed = await launchHeldJob(world, account);
+    const proxy = proxyRoleProcesses(world.home).find((role) => role.leaf.endsWith('/proxy'));
+    if (!proxy) throw new Error('Missing proxy for sibling session');
+    expect(hostOwnerPid(sibling.codexPid)).toBe(proxy.pid);
+    const owner = placement === 'local' ? coordinatorPid : proxy.pid;
+    const wrapper = parentPid(doomed.codexPid);
+    // A local wrapper owns its own job. Proxied hosts share the enforcers' job,
+    // so fail only one app-server and check its wrapper and sibling separately.
+    const target = placement === 'local' ? wrapper : doomed.codexPid;
+    const incarnation = probeProcessIncarnation(target);
+    if (!incarnation) throw new Error('Missing host process identity');
+    expect(parentPid(wrapper)).toBe(owner);
+    expect(doomed.codexPid).not.toBe(sibling.codexPid);
+    const db = new DatabaseSync(storeDbPathForHome(world.home, 'prod'), { readOnly: true });
+    try {
+      const job = db.prepare('SELECT phase, finishing, terminal FROM projection_jobs WHERE job_id = ?');
+      expect(job.get(doomed.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
+      expect(terminateWindowsProcess({ pid: target, incarnation })).toBe(true);
+      await waitForCondition(
+        () => [wrapper, doomed.codexPid].every((pid) => observeProcessLiveness(pid) === 'absent'),
+        10000,
+      );
+      await expectFailedHostJob(db, doomed.jobId, placement);
+      expect(job.get(sibling.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
+      expect(observeProcessLiveness(sibling.codexPid)).toBe('alive');
+      const replacement = await launchHeldJob(world, account, doomed.workDir);
+      expect(hostOwnerPid(replacement.codexPid)).toBe(owner);
+      expect(probeProcessIncarnation(proxy.pid)).toBe(proxy.incarnation);
+      writeFileSync(join(replacement.workDir, 'release'), '');
+      expect(await runCli(world, replacement.workDir, ['jobs', 'wait', replacement.jobId])).toContain('completed');
+      expect(job.get(replacement.jobId)).toMatchObject({ phase: 'completed', finishing: 0 });
+      if (placement === 'local')
+        await waitForCondition(() => observeProcessLiveness(replacement.codexPid) === 'absent', 15000);
+      expect(job.get(sibling.jobId)).toMatchObject({ phase: 'running', finishing: 0 });
+      writeFileSync(join(sibling.workDir, 'release'), '');
+      expect(await runCli(world, sibling.workDir, ['jobs', 'wait', sibling.jobId])).toContain('completed');
+      expect(job.get(sibling.jobId)).toMatchObject({ phase: 'completed', finishing: 0 });
+    } finally {
+      db.close();
+    }
+  },
+  120000,
+);
+
+for (const placement of ['proxy', 'local'] as const) {
   it(`settles a killed ${placement} host mid-turn as provider failure without holding or disturbing its sibling`, async (context) => {
     if (process.platform !== 'linux') {
       console.warn('Skipping host failure-domain settlement integration: Linux is required');
@@ -371,30 +544,7 @@ for (const placement of ['proxy', 'local']) {
       writeFileSync(join(hostLeaf, 'cgroup.kill'), '1');
       const db = new DatabaseSync(storeDbPathForHome(world.home, 'prod'), { readOnly: true });
       try {
-        await vi.waitFor(
-          () => {
-            expect(
-              db.prepare('SELECT phase, finishing, terminal FROM projection_jobs WHERE job_id = ?').get(doomed.jobId),
-            ).toMatchObject({ phase: 'error', finishing: 0, terminal: expect.any(String) });
-          },
-          { timeout: 30_000 },
-        );
-        const row = db.prepare('SELECT terminal FROM projection_jobs WHERE job_id = ?').get(doomed.jobId)!;
-        const terminal = JSON.parse(String(row.terminal)) as {
-          outcome: { kind: string; code?: number; note?: string; causeRef: { seq: number } };
-        };
-        if (placement === 'local') {
-          expect(terminal.outcome).toMatchObject({
-            kind: 'provider_exit',
-            code: 1,
-            note: expect.stringContaining('SIGKILL'),
-          });
-        } else {
-          expect(terminal.outcome.kind).toBe('failed');
-          expect(db.prepare('SELECT type FROM events WHERE seq = ?').get(terminal.outcome.causeRef.seq)).toMatchObject({
-            type: 'job.provider_failed',
-          });
-        }
+        await expectFailedHostJob(db, doomed.jobId, placement);
         expect(
           db.prepare('SELECT phase, finishing FROM projection_jobs WHERE job_id = ?').get(sibling.jobId),
         ).toMatchObject({ phase: 'running', finishing: 0 });

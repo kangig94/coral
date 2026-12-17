@@ -1,4 +1,7 @@
+import { resolve } from 'node:path';
+import { secureWindowsProviderPipe } from '#src/infra/windows-coordinator-pipe.js';
 import type * as MockedNodeNetModule from 'node:net';
+import type * as WindowsPipes from '#src/infra/windows-coordinator-pipe.js';
 import { strictControlExchangeResult } from '#tests/support/control-exchange.js';
 import { connectControlClient } from '#src/provider-proxy/control-client.js';
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
@@ -28,6 +31,12 @@ import { createGuardian } from '#src/provider-proxy/guardian.js';
 import { createControlHolderAuthority, type ControlHolderAuthority } from '#src/provider-proxy/holder-lifecycle.js';
 import type { EnforcerDeadlineStateMachine } from '#src/provider-proxy/orphan-deadline.js';
 import { type enforcementHoldStatusSchema } from '#src/provider-proxy/protocol.js';
+
+// The in-memory net server below never creates an OS pipe with an ACL.
+vi.mock('#src/infra/windows-coordinator-pipe.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof WindowsPipes>()),
+  secureWindowsProviderPipe: vi.fn(),
+}));
 
 vi.mock('node:net', async (importOriginal) => {
   const actual = await importOriginal<typeof MockedNodeNetModule>();
@@ -70,9 +79,9 @@ vi.mock('node:net', async (importOriginal) => {
           listeners.set(path, accept);
           queueMicrotask(() => server.emit('listening'));
         },
-        close: (done: () => void) => {
+        close: (done?: () => void) => {
           listeners.delete(path);
-          done();
+          done?.();
         },
       });
     },
@@ -175,7 +184,7 @@ async function createGuardianHarness(
     flavor: shared.flavor,
     buildSetId: shared.buildSetId,
     hostFingerprint: FINGERPRINT,
-    canonicalEndpoint: '/proxy.sock',
+    canonicalEndpoint: resolve('/proxy.sock'),
   };
   const reaperIdentity = {
     reaperInstanceId: shared.reaperInstanceId,
@@ -186,7 +195,7 @@ async function createGuardianHarness(
     flavor: shared.flavor,
     buildSetId: shared.buildSetId,
     hostFingerprint: FINGERPRINT,
-    canonicalControlEndpoint: '/reaper.sock',
+    canonicalControlEndpoint: resolve('/reaper.sock'),
     containmentKind: CONTAINMENT.containmentKind,
   };
   const reaperExchange = vi.fn(async (method: string): Promise<ControlExchange> => {
@@ -221,9 +230,9 @@ async function createGuardianHarness(
     capsule: {
       role: 'guardian',
       ...shared,
-      canonicalControlEndpoint: '/guardian.sock',
-      reaperControlEndpoint: '/reaper.sock',
-      proxyEndpoint: '/proxy.sock',
+      canonicalControlEndpoint: resolve('/guardian.sock'),
+      reaperControlEndpoint: resolve('/reaper.sock'),
+      proxyEndpoint: resolve('/proxy.sock'),
       guardianReaperAuthSecret: PAIR_SECRET,
       proxyGuardianAuthSecret: PAIR_SECRET,
     },
@@ -268,8 +277,8 @@ async function createGuardianHarness(
   await guardian.listen();
   await guardian.recordContainment(CONTAINMENT);
   const timer = { setTimeout: () => ({}), clearTimeout: () => {} };
-  const control = await connectControlClient('/guardian.sock', timer, 1000);
-  const pairing = await connectControlClient('/guardian.sock', timer, 1000);
+  const control = await connectControlClient(resolve('/guardian.sock'), timer, 1000);
+  const pairing = await connectControlClient(resolve('/guardian.sock'), timer, 1000);
   cleanups.push(async () => {
     control.close();
     pairing.close();
@@ -309,7 +318,7 @@ async function createGuardianHarness(
     flavor: shared.flavor,
     buildSetId: shared.buildSetId,
     hostFingerprint: FINGERPRINT,
-    canonicalControlEndpoint: '/guardian.sock',
+    canonicalControlEndpoint: resolve('/guardian.sock'),
   };
 
   return {
@@ -443,6 +452,13 @@ async function dispatchFailedRedemption(harness: GuardianHarness, capsule: Hando
 }
 
 describe('guardian outbound schemas', () => {
+  it.runIf(process.platform === 'win32')('refuses to serve if the pipe ACL cannot be verified', async () => {
+    vi.mocked(secureWindowsProviderPipe).mockImplementationOnce(() => {
+      throw new Error('pipe access check failed');
+    });
+    await expect(createGuardianHarness()).rejects.toThrow('pipe access check failed');
+  });
+
   it('retries paired-reaper transport failure during redemption without a lifecycle fatal', async () => {
     const harness = await createGuardianHarness();
     const capsule = await installRedemptionGrant(harness);

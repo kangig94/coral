@@ -516,6 +516,7 @@ describe('launch admission', () => {
         ...base.process,
         kill: vi.fn(() => true),
         observeLiveness: () => (processAbsent ? 'absent' : 'unknown'),
+        observeRecordedProcessAsync: async () => (processAbsent ? 'absent' : 'unknown'),
         readProcessIncarnation: () => null,
         durable: {
           launch: async (options) => {

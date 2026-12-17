@@ -136,6 +136,8 @@ export function createBootstrapNonceCredential(nonce: string): BootstrapNonceCre
 
 type ProviderBootstrapCapsuleStorage = Pick<
   StoragePort,
+  | 'hasPrivateFileAccessSync'
+  | 'setPrivateModeSync'
   | 'closeSync'
   | 'fstatSync'
   | 'lstatSync'
@@ -257,9 +259,9 @@ function assertPrivateFile(path: string, uid: number, storage: ProviderBootstrap
   const stat = storage.statSync(path, { bigint: true });
   if (
     !stat.isFile() ||
-    stat.uid === undefined ||
-    stat.uid !== BigInt(uid) ||
-    (stat.mode & PERMISSION_BITS_MASK) !== PRIVATE_CAPSULE_MODE
+    (storage.hasPrivateFileAccessSync
+      ? !storage.hasPrivateFileAccessSync(path)
+      : stat.uid !== BigInt(uid) || (stat.mode & PERMISSION_BITS_MASK) !== PRIVATE_CAPSULE_MODE)
   ) {
     throw privateFileError(path, uid);
   }
@@ -363,6 +365,7 @@ export function createProviderBootstrapCapsule(
 
   try {
     env.storage.mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
+    env.storage.setPrivateModeSync?.(dirname(path), PRIVATE_DIRECTORY_MODE);
     env.storage.writeFileSync(path, encoded, { encoding: 'utf8', mode: Number(PRIVATE_CAPSULE_MODE), flag: 'wx' });
   } catch (error: unknown) {
     if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'EEXIST') {

@@ -43,9 +43,9 @@ function capsuleFor(): HandoffCapsuleV1 {
     guardianInstanceId: '33333333-3333-4333-8333-333333333333',
     reaperInstanceId: '44444444-4444-4444-8444-444444444444',
     proxyInstanceId: '55555555-5555-4555-8555-555555555555',
-    guardianControlEndpoint: '/tmp/g.sock',
-    reaperControlEndpoint: '/tmp/r.sock',
-    proxyEndpoint: '/tmp/p.sock',
+    guardianControlEndpoint: join(tmpdir(), 'g.sock'),
+    reaperControlEndpoint: join(tmpdir(), 'r.sock'),
+    proxyEndpoint: join(tmpdir(), 'p.sock'),
     orphanTimeoutMs: 30_000,
     teardownReserveMs: 14_000,
   };
@@ -281,6 +281,7 @@ describe('provider-proxy handoff capsule file I/O', () => {
       };
       const pathOptions = { baseDir: dirname(runtime.paths.coral.generation.root) };
       mkdirSync(runDir, { recursive: true });
+      runtime.storage.setPrivateModeSync?.(runDir, 0o700);
       const oldPath = providerHandoffCapsulePath(oldCapsule, 3, pathOptions);
       writeFileSync(oldPath, `${JSON.stringify(oldCapsule)}\n`, { mode: 0o600 });
       writeHandoffCapsuleFile(providerHandoffCapsulePath(newCapsule, 4, pathOptions), newCapsule, {

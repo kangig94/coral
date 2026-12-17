@@ -49,7 +49,7 @@ describe('provider host root ownership', () => {
       }),
     );
     expect(JSON.stringify(coordinator)).toBe(JSON.stringify(proxy));
-    expect(coordinator.args).toEqual(['/plugin/cache/bridge/coral-claude-appserver.cjs']);
+    expect(coordinator.args).toEqual([join('/plugin/cache/bridge', 'coral-claude-appserver.cjs')]);
     expect(hostFingerprintFromSpec(coordinator)).toBe(hostFingerprintFromSpec(proxy));
   });
 
@@ -81,7 +81,7 @@ it('uses the actual local bundle directory when it is a development build rather
     }),
   );
   expect(providerProxyPlacement().entrypoint).toBeNull();
-  expect(spec.args).toEqual(['/development/clients/build/coral-claude-appserver.cjs']);
+  expect(spec.args).toEqual([join('/development/clients/build', 'coral-claude-appserver.cjs')]);
 });
 
 it('keeps one running placement after ambient bundle changes', () => {

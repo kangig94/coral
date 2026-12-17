@@ -1,3 +1,6 @@
+import { SYNC_OPEN_FLAGS } from '../infra/sync-open-flags.js';
+import { hasWindowsPrivateFileAccess, setWindowsPrivateMode } from '../infra/windows-private-access.js';
+import { terminateWindowsProcess } from '../infra/windows-coordinator-retirement.js';
 import { createHostPressureMonitor } from '../infra/host-pressure.js';
 import { z } from 'zod';
 import {
@@ -424,7 +427,7 @@ function createRealStoragePort(platform: NodeJS.Platform): StoragePort {
           }
           return { kind: 'exists' };
         }
-        const parent = openSync(dirname(destination), 'r');
+        const parent = openSync(dirname(destination), SYNC_OPEN_FLAGS);
         try {
           fsyncSync(parent);
         } finally {
@@ -544,6 +547,9 @@ function createRealStoragePort(platform: NodeJS.Platform): StoragePort {
     syncDirectoryDurable: (path) => syncDirectoryDurableAsync(path),
     syncFileDataDurable: (path) => syncFileDataDurableAsync(path),
     chmodSync: (path, mode) => chmodSync(path, mode),
+    ...(process.platform === 'win32'
+      ? { hasPrivateFileAccessSync: hasWindowsPrivateFileAccess, setPrivateModeSync: setWindowsPrivateMode }
+      : {}),
     openSqliteDatabaseSync,
   };
 }
@@ -672,8 +678,8 @@ async function launchDurableProcess(
   const provisionalRuntimeRecord: DurableCliRuntimeRecord = {
     transport: 'durable-cli',
     pid: wrapper.pid,
-    stdoutPath: `${options.jobDir}/stdout`,
-    stderrPath: `${options.jobDir}/stderr`,
+    stdoutPath: join(options.jobDir, 'stdout'),
+    stderrPath: join(options.jobDir, 'stderr'),
     startTime,
   };
   const readiness = waitForDurableRuntime({
@@ -884,12 +890,11 @@ function spawnDurableWrapper(
   },
 ): { wrapper: ReturnType<typeof spawnChild>; startTime: string } {
   if (capturedEnv.platform === 'win32') {
-    throw new Error(
-      'Durable CLI launch is unsupported on Windows because Coral cannot observe or terminate a POSIX process group there.',
-    );
+    if (!storage.setPrivateModeSync) throw new Error('Cannot secure the Windows durable job directory.');
+    storage.setPrivateModeSync(options.jobDir, 0o700);
   }
-  const envPath = `${options.jobDir}/${ENV_RECORD_FILE}`;
-  const launchPayloadPath = `${options.jobDir}/${LAUNCH_PAYLOAD_FILE}`;
+  const envPath = join(options.jobDir, ENV_RECORD_FILE);
+  const launchPayloadPath = join(options.jobDir, LAUNCH_PAYLOAD_FILE);
   const startTime = new Date(time.now()).toISOString();
   storage.writeAtomicSync(envPath, JSON.stringify(options.env ?? buildSpawnEnv(options.envAdditions)), {
     mode: 0o600,
@@ -923,6 +928,7 @@ function spawnDurableWrapper(
     ],
     {
       detached: true,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: wrapperEnv,
     },
@@ -967,6 +973,7 @@ function createRealProcessPort({
         stdio: options.ipc ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'],
         cwd: options.cwd,
         shell: options.shell,
+        windowsHide: true,
         detached: options.detached,
         env: spawnEnv,
       });
@@ -980,6 +987,7 @@ function createRealProcessPort({
         return false;
       }
     },
+    ...(capturedEnv.platform === 'win32' ? { terminateWindowsProcess } : {}),
     observeLiveness: (pid) => observeProcessLiveness(pid),
     readProcessIncarnation: (pid, platform) => probeProcessIncarnation(pid, platform),
     observeRecordedProcessAsync,
@@ -1671,7 +1679,7 @@ function writeAllSync(fd: number, buffer: Buffer): void {
 function syncDirectoryDurable(path: string): boolean {
   let dirFd: number | null = null;
   try {
-    dirFd = openSync(path, 'r');
+    dirFd = openSync(path, SYNC_OPEN_FLAGS);
     fsyncSync(dirFd);
     return true;
   } catch {
@@ -1690,7 +1698,7 @@ function syncDirectoryDurable(path: string): boolean {
 async function syncFileDataDurableAsync(path: string): Promise<boolean> {
   let file: Awaited<ReturnType<typeof openAsync>> | null = null;
   try {
-    file = await openAsync(path, 'r');
+    file = await openAsync(path, SYNC_OPEN_FLAGS);
     await file.datasync();
     return true;
   } catch {
@@ -1703,7 +1711,7 @@ async function syncFileDataDurableAsync(path: string): Promise<boolean> {
 async function syncDirectoryDurableAsync(path: string): Promise<boolean> {
   let directory: Awaited<ReturnType<typeof openAsync>> | null = null;
   try {
-    directory = await openAsync(path, 'r');
+    directory = await openAsync(path, SYNC_OPEN_FLAGS);
     await directory.sync();
     return true;
   } catch {

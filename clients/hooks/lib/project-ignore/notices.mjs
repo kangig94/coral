@@ -17,7 +17,9 @@ const PROJECT_IGNORE_OUTCOME_NOTICES = {
   'maintenance-busy':
     'did not start because another Coral project-ignore maintainer owns the lock; wait for that invocation to finish or terminate it if it is stuck',
   'maintenance-lock-unavailable':
-    'could not open or own its maintenance lock; install flock and ensure ~/.coral/staging is a writable real directory with no symlink components',
+    process.platform === 'win32'
+      ? 'could not open or own its maintenance lock. Check Node SQLite support and ensure ~/.coral/staging is a writable real directory with no symlink components'
+      : 'could not open or own its maintenance lock; install flock and ensure ~/.coral/staging is a writable real directory with no symlink components',
   failed: 'ran and reported it could not complete safely',
   partial: 'made progress or retained Coral-owned staging but could not establish every required disposition',
 };

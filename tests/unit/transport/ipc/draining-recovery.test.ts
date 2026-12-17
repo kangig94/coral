@@ -71,6 +71,32 @@ function sendRequest(socket: Socket, method: string, params: unknown): void {
 }
 
 describe('draining IPC recovery ingress', () => {
+  it('collects a full frame from a relay connection authenticated after serving changed', async () => {
+    const listener = createIpcServer(createDrainingPorts());
+    const forward = vi.fn();
+    listener.holdConnections!();
+    const stop = listener.forwardConnections!(forward);
+    await listener.resumeConnections!();
+    const socket = Object.assign(socketDouble(), {
+      pause: vi.fn(),
+      readableLength: 0,
+      _handle: { readStop: vi.fn(), reading: true },
+    });
+    try {
+      listener.acceptSocket!(socket);
+      socket.emit('data', Buffer.from('first'));
+      const drained = listener.resumeConnections!();
+      expect(forward).not.toHaveBeenCalled();
+      socket.emit('data', Buffer.from(' frame\n'));
+      await drained;
+      expect(forward).toHaveBeenCalledExactlyOnceWith(socket, Buffer.from('first frame\n').toString('base64'));
+      expect(listener.sockets.size).toBe(0);
+    } finally {
+      stop();
+      socket.destroy();
+    }
+  });
+
   it('wakes retained shutdown once after a disconnected admitted operation completes', async () => {
     const ports = createDrainingPorts();
     let markAdmitted!: () => void;

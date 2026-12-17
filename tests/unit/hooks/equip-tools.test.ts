@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, parse, sep } from 'node:path';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,6 +25,7 @@ beforeEach(() => {
   pathDir = join(home, 'path-bin');
   mkdirSync(pathDir);
   vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
   vi.stubEnv('PATH', pathDir);
 });
 
@@ -43,7 +44,11 @@ function seedLegacyBinary(): void {
 
 function fakeMounts(runtime: ReturnType<typeof createRealRuntime>, lines = '') {
   vi.spyOn(runtime.env, 'platform').mockReturnValue('linux');
-  return vi.spyOn(runtime.storage, 'readFileSync').mockReturnValue(`1 0 0:1 / / rw - ext4 /dev/root rw\n${lines}`);
+  // Keep the simulated Linux mount tree rooted on the fixture's actual drive.
+  const { root } = parse(home);
+  return vi
+    .spyOn(runtime.storage, 'readFileSync')
+    .mockReturnValue(`1 0 0:1 / ${root} rw - ext4 /dev/root rw\n${lines}`);
 }
 
 describe('equipped tool detection', () => {
@@ -77,6 +82,12 @@ describe('equipped tool detection', () => {
       if (entry === 'directory') mkdirSync(candidate);
       const runtime = createRealRuntime('prod');
       fakeMounts(runtime);
+      if (process.platform === 'win32' && entry === 'non-executable') {
+        // Win32 ignores the POSIX execute bit, so supply the simulated Linux access error.
+        vi.spyOn(runtime.storage, 'assertExecutableSync').mockImplementation(() => {
+          throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        });
+      }
       expect(resolveHookTools(runtime.env, runtime.storage)).toEqual([]);
       expect(resolveProviderTools(runtime)).toEqual([]);
     },
@@ -134,7 +145,7 @@ describe('equipped tool detection', () => {
       expect(equipped(runtime)).toEqual([expect.objectContaining({ id: 'codebase-memory' })]);
       expect(mountRead).toHaveBeenCalledExactlyOnceWith('/proc/self/mountinfo', 'utf-8');
       for (const dir of [remote, fuse, autofs]) {
-        expect(lstat.mock.calls.every(([path]) => path !== dir && !String(path).startsWith(dir + '/'))).toBe(true);
+        expect(lstat.mock.calls.every(([path]) => path !== dir && !String(path).startsWith(dir + sep))).toBe(true);
       }
       expect(stat).not.toHaveBeenCalled();
       expect(access).toHaveBeenCalledExactlyOnceWith(join(local, BIN));

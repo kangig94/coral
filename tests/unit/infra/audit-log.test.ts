@@ -65,7 +65,7 @@ describe('audit-log', () => {
       principal: {
         subject: 'agent',
         transport: 'ipc',
-        binding: { kind: 'project', root: '/workspace/project' },
+        binding: { kind: 'project', root: fixtureCanonicalWorkDir('/workspace/project') },
         attenuatedCaps: ['jobs:read', 'kb:read'],
       },
       method: 'transport.shutdown',

@@ -213,6 +213,25 @@ describe('succession attempt child channel', () => {
     await stalledDrain;
     expect(stalled.destroyed).toBe(true);
     callbacks.finishSend?.();
+
+    let admit!: () => void;
+    const admission = new Promise<void>((resolve) => {
+      admit = resolve;
+    });
+    listener.relay = {
+      ticket: { lease: 'lease', secret: 'secret' },
+      activate: vi.fn(),
+      close: vi.fn(),
+      setServing: vi.fn(),
+      waitForAdmissions: () => admission,
+    };
+    listener.resumeConnections = vi.fn(async () => undefined);
+    const finalDrain = attempt.drainIncumbentConnections(listener);
+    expect(await settled(finalDrain)).toBe(false);
+    expect(listener.resumeConnections).not.toHaveBeenCalled();
+    admit();
+    await finalDrain;
+    expect(listener.resumeConnections).toHaveBeenCalledOnce();
   });
 
   it('should refuse a listener for an address outside its claim before adopting anything', async () => {
@@ -264,7 +283,11 @@ describe('succession attempt child channel', () => {
 it('contains failed sends and disconnects under default Node rejection behavior, preserving early acknowledgments', async () => {
   const root = mkdtempSync(join(tmpdir(), 'coral-listener-transfer-'));
   try {
-    symlinkSync(join(process.cwd(), 'node_modules'), join(root, 'node_modules'));
+    symlinkSync(
+      join(process.cwd(), 'node_modules'),
+      join(root, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     const bundle = join(root, 'attempt.mjs');
     await build({
       entryPoints: ['src/coordinator/succession/attempt-child.ts'],

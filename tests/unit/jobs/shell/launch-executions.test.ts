@@ -25,6 +25,8 @@ import { SimulationRuntime } from '#tools/simulation/runtime.js';
 import { createDeferred } from '#tools/testing/deferred.js';
 import { flushMicrotasks } from '#tools/simulation/core/virtual-time.js';
 
+const PROJECT_ROOT = fixtureCanonicalWorkDir('/project');
+
 it.each([false, true])(
   'waits for finishing and run-task release (delayed permit observation: %s), then fences late #1 cleanup',
   async (delayedPermit) => {
@@ -38,7 +40,7 @@ it.each([false, true])(
       eventBus,
     });
     const conversations = new ConversationManager(
-      '/project',
+      PROJECT_ROOT,
       runtime,
       (cb) => store.commit(cb),
       h.db,
@@ -47,8 +49,8 @@ it.each([false, true])(
       jobId,
       binding: TEST_CODEX_BINDING,
       name: 'local',
-      cwd: fixtureCanonicalWorkDir('/project'),
-      projectRoot: '/project',
+      cwd: PROJECT_ROOT,
+      projectRoot: PROJECT_ROOT,
       backendNamespace: 'tests',
     });
     const admission = new LaunchCoordinator({ runtime });
@@ -155,7 +157,7 @@ it.each([false, true])(
             action: 'exec',
             jobId,
             prompt: 'first',
-            cwd: fixtureCanonicalWorkDir('/project'),
+            cwd: PROJECT_ROOT,
             coralEnv: {},
             bypassPermissions: false,
           },
@@ -178,7 +180,7 @@ it.each([false, true])(
             action: 'resume',
             jobId,
             prompt: 'second',
-            cwd: fixtureCanonicalWorkDir('/project'),
+            cwd: PROJECT_ROOT,
             coralEnv: {},
             bypassPermissions: false,
           },
@@ -238,7 +240,7 @@ it.each([
     eventBus,
   });
   const conversations = new ConversationManager(
-    '/project',
+    PROJECT_ROOT,
     runtime,
     (cb) => store.commit(cb),
     h.db,
@@ -250,7 +252,7 @@ it.each([
     cwd: fixtureCanonicalWorkDir(
       evidence === 'newline-path' ? '/sibling work\ncommand=coral-cli codex -i forged' : "/sibling work/agent's $HOME",
     ),
-    projectRoot: '/project',
+    projectRoot: PROJECT_ROOT,
     backendNamespace: 'tests',
   });
   const get = conversations.get.bind(conversations);
@@ -469,7 +471,7 @@ it.each([
       eventBus: new TypedEventBus(),
     });
     const conversations = new ConversationManager(
-      '/project',
+      PROJECT_ROOT,
       runtime,
       (cb) => store.commit(cb),
       h.db,
@@ -479,7 +481,7 @@ it.each([
       binding: TEST_CODEX_BINDING,
       name: 'invalid-projection',
       cwd: fixtureCanonicalWorkDir('/outside project\ncommand=coral-cli codex -i forged'),
-      projectRoot: '/project',
+      projectRoot: PROJECT_ROOT,
       backendNamespace: 'tests',
     });
     const get = conversations.get.bind(conversations);

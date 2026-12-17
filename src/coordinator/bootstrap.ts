@@ -495,6 +495,10 @@ async function armSupervisorSentinel(replaceSupervisor: () => void, onSentinelLo
       }
     });
     process.on('disconnect', () => {
+      // Windows keeps the original ppid after death. The replacement channel
+      // owns subsequent heartbeat checks, so the old timer must not later
+      // report the disconnected parent as a silent supervisor.
+      if (process.platform === 'win32') clearInterval(supervisorMonitor);
       if (parentSilent) recordParentHold(false);
       onSentinelLoss();
     });

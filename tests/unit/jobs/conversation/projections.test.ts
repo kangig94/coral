@@ -290,7 +290,9 @@ describe('job conversation projections', () => {
         THIRD_JOB_ID,
       ]);
       expect(
-        listProjectionConversationEntries(h.db, undefined, hashToken('/workspace', 12)).map((entry) => entry.jobId),
+        listProjectionConversationEntries(h.db, undefined, hashToken(base.body.projectRoot, 12)).map(
+          (entry) => entry.jobId,
+        ),
       ).toEqual([EXECUTION_JOB_ID, SECOND_JOB_ID]);
       expect(
         listProjectionConversationEntries(h.db, 'codex', hashToken('/other-project', 12)).map((entry) => entry.jobId),

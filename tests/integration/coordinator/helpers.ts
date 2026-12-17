@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildSync } from 'esbuild';
@@ -349,7 +349,7 @@ export function createPluginFixture(
   symlinkSync(
     join(process.cwd(), 'node_modules', 'better-sqlite3'),
     join(root, 'node_modules', 'better-sqlite3'),
-    'dir',
+    process.platform === 'win32' ? 'junction' : 'dir',
   );
 
   return {
@@ -532,6 +532,27 @@ export async function waitForDiscoveryRecord(
   return record;
 }
 
+export function installNpmCodexFixture(bin: string, fixture: string): void {
+  const scriptDir = join(bin, 'node_modules', '@openai', 'codex', 'bin');
+  mkdirSync(scriptDir, { recursive: true });
+  copyFileSync(fixture, join(scriptDir, 'codex.js'));
+  // Preflight and the durable wrapper must both bypass cmd.exe.
+  writeFileSync(join(bin, 'codex.cmd'), '@exit /b 86\r\n');
+}
+
+export function providerFixtureEnv(home: string, bin: string): Record<string, string> {
+  const system = join(process.env.SystemRoot ?? '', 'System32');
+  return {
+    PATH:
+      process.platform === 'win32'
+        ? [bin, dirname(process.execPath), system, join(system, 'WindowsPowerShell', 'v1.0')].join(delimiter)
+        : `${bin}${delimiter}${process.env.PATH ?? ''}`,
+    ...(process.platform === 'win32' ? { USERPROFILE: home } : {}),
+    CODEX_HOME: join(home, '.codex'),
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+  };
+}
+
 export function spawnCoordinator(options: {
   fixture: PluginFixture;
   home: string;
@@ -550,6 +571,7 @@ export function spawnCoordinator(options: {
     options.supervised ? [join(options.fixture.root, 'bridge', 'coral-sentinel.cjs'), backend] : [backend],
     {
       cwd: scratchCwd,
+      windowsHide: true,
       env: {
         ...process.env,
         HOME: options.home,

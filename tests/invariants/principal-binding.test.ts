@@ -44,30 +44,32 @@ function expectAllProjectReadPolicy(requires: Capability, requestedBinding: Requ
   expect(
     authorize(testPrincipal({ subject: 'agent', binding: { kind: 'unbound' } }), requires, requestedBinding),
   ).toMatchObject({ ok: false, reason: 'resource_unbound' });
-  expect(
-    authorize(testProjectPrincipal('/workspace/project', { subject: 'agent' }), requires, requestedBinding),
-  ).toMatchObject({ ok: false, reason: 'resource_unbound' });
+  expect(authorize(testProjectPrincipal(PROJECT_ROOT, { subject: 'agent' }), requires, requestedBinding)).toMatchObject(
+    { ok: false, reason: 'resource_unbound' },
+  );
 }
+
+const PROJECT_ROOT = fixtureCanonicalWorkDir('/workspace/project');
 
 describe('principal request binding invariants', () => {
   it('derives a project binding from parsed HTTP source-import input before read-policy selection', () => {
     const spec = rpcSpec('kb.source.create');
     const parsed = spec.requestSchema.parse({
-      projectRoot: '/workspace/project',
+      projectRoot: PROJECT_ROOT,
       filePath: 'paper.md',
     }) as { projectRoot: string };
     const binding = resolveRequestBinding(spec.requestBinding, fixtureCanonicalWorkDir(parsed.projectRoot));
 
-    expect(binding).toEqual({ kind: 'project', root: '/workspace/project' });
+    expect(binding).toEqual({ kind: 'project', root: PROJECT_ROOT });
     if (binding.kind === 'corpus') throw new Error('Source import must resolve a project binding.');
     expect(deriveSourceImportReadPolicy(binding, parsed.projectRoot, envWith('8192'))).toEqual({
       kind: 'sandboxed',
-      root: '/workspace/project',
+      root: PROJECT_ROOT,
       maxBytes: USER_SOURCE_IMPORT_MAX_BYTES,
     });
     expect(deriveSourceImportReadPolicy({ kind: 'unbound' }, parsed.projectRoot, envWith('8192'))).toEqual({
       kind: 'unrestricted',
-      resolveBase: '/workspace/project',
+      resolveBase: PROJECT_ROOT,
       maxBytes: 8192,
     });
   });
@@ -78,11 +80,11 @@ describe('principal request binding invariants', () => {
     expect(spec.requestBinding).toEqual({ kind: 'projectRoot', projectRoot: 'optional-all-projects' });
     expectAllProjectReadPolicy(spec.requires, resolveRequestBinding(spec.requestBinding, undefined));
 
-    const projectBinding = resolveRequestBinding(spec.requestBinding, fixtureCanonicalWorkDir('/workspace/project'));
-    expect(projectBinding).toEqual({ kind: 'project', root: '/workspace/project' });
-    expect(
-      authorize(testProjectPrincipal('/workspace/project', { subject: 'agent' }), spec.requires, projectBinding),
-    ).toEqual({ ok: true });
+    const projectBinding = resolveRequestBinding(spec.requestBinding, PROJECT_ROOT);
+    expect(projectBinding).toEqual({ kind: 'project', root: PROJECT_ROOT });
+    expect(authorize(testProjectPrincipal(PROJECT_ROOT, { subject: 'agent' }), spec.requires, projectBinding)).toEqual({
+      ok: true,
+    });
   });
 
   it('declares event-stream all-project reads as optional-project bindings with child denial', () => {
@@ -91,15 +93,15 @@ describe('principal request binding invariants', () => {
     expect(spec.requestBinding).toEqual({ kind: 'projectRoot', projectRoot: 'optional-all-projects' });
     expectAllProjectReadPolicy(spec.requires, resolveRequestBinding(spec.requestBinding, undefined));
 
-    const projectBinding = resolveRequestBinding(spec.requestBinding, fixtureCanonicalWorkDir('/workspace/project'));
-    expect(projectBinding).toEqual({ kind: 'project', root: '/workspace/project' });
-    expect(
-      authorize(testProjectPrincipal('/workspace/project', { subject: 'agent' }), spec.requires, projectBinding),
-    ).toEqual({ ok: true });
+    const projectBinding = resolveRequestBinding(spec.requestBinding, PROJECT_ROOT);
+    expect(projectBinding).toEqual({ kind: 'project', root: PROJECT_ROOT });
+    expect(authorize(testProjectPrincipal(PROJECT_ROOT, { subject: 'agent' }), spec.requires, projectBinding)).toEqual({
+      ok: true,
+    });
   });
 
   it('keeps a project-bound child on sandboxed source-import and denies all-project reads', () => {
-    const projectRoot = '/workspace/project';
+    const projectRoot = PROJECT_ROOT;
     const child = attenuate(testProjectPrincipal(projectRoot), ['kb:source:import', 'jobs:read']);
     const sourceSpec = rpcSpec('kb.source.create');
     const sourceRequest = sourceSpec.requestSchema.parse({ projectRoot, filePath: 'paper.md' }) as {
@@ -130,7 +132,7 @@ describe('principal request binding invariants', () => {
     const spec = rpcSpec('kb.entries.search');
     const request = spec.requestSchema.parse({ q: 'lock' });
     const binding = resolveRequestBinding(spec.requestBinding, undefined);
-    const child = attenuate(testProjectPrincipal('/workspace/project', { subject: 'agent' }), ['kb:read']);
+    const child = attenuate(testProjectPrincipal(PROJECT_ROOT, { subject: 'agent' }), ['kb:read']);
 
     expect(request).toEqual({ q: 'lock' });
     expect(binding).toEqual({ kind: 'corpus' });
@@ -142,7 +144,7 @@ describe('principal request binding invariants', () => {
   });
 
   it('keeps project-owned KB reads bound to the requested project', () => {
-    const child = attenuate(testProjectPrincipal('/workspace/project', { subject: 'agent' }), ['kb:read']);
+    const child = attenuate(testProjectPrincipal(PROJECT_ROOT, { subject: 'agent' }), ['kb:read']);
 
     for (const name of ['kb.memo.list', 'kb.memo.read', 'kb.wake_up'] as const) {
       const spec = rpcSpec(name);

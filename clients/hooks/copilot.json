@@ -6,17 +6,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/session-start.mjs",
             "timeoutSec": 10
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/coral-start.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/coral-start.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/kb-start.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-start.mjs",
             "timeoutSec": 5
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/kb-lookup-reminder.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-lookup-reminder.mjs",
             "timeoutSec": 5
           }
         ]
@@ -36,11 +36,11 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/kb-lookup-reminder.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-lookup-reminder.mjs",
             "timeoutSec": 5
           }
         ]
@@ -51,22 +51,22 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/kb-promote-gate.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-promote-gate.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/ralph-loop.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/ralph-loop.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/kb-memo-reminder.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-memo-reminder.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/coral-skill-vars.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/coral-skill-vars.mjs",
             "timeoutSec": 3
           }
         ]
@@ -78,27 +78,27 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/kb-promote-gate.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-promote-gate.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/ralph-loop.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/ralph-loop.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/coral-skill-vars.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/coral-skill-vars.mjs",
             "timeoutSec": 3
           }
         ]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/bash-rewrite.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/bash-rewrite.mjs",
             "timeoutSec": 3
           }
         ]
@@ -109,17 +109,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/ralph-loop.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/ralph-loop.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/kb-promote-gate.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-promote-gate.mjs",
             "timeoutSec": 5
           },
           {
             "type": "command",
-            "command": "test -d \"${CLAUDE_PLUGIN_ROOT}\" || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/hooks/session-job-guard.mjs\"",
+            "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/session-job-guard.mjs",
             "timeoutSec": 5
           }
         ]

@@ -55,15 +55,17 @@ function hookScript(name: string): string {
   return join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'clients', 'hooks', name);
 }
 
+const projectRealpath = process.platform === 'win32' ? realpathSync.native : realpathSync;
+
 function expectRepositoryArena(projectDir: string, expectedCommonGitDir: string): void {
   const context = resolveProjectContext(projectDir);
   expect(context).not.toBeNull();
-  expect(context.commonGitDir).toBe(realpathSync(expectedCommonGitDir));
+  expect(context.commonGitDir).toBe(projectRealpath(expectedCommonGitDir));
   expect(isRepositoryArenaAuthorized(context)).toBe(true);
 
   const expected = repositoryArenaDir(context.commonGitDir);
   const preparation = prepareRepositoryArena(context.commonGitDir);
-  expect(preparation).toEqual({ state: 'prepared', path: realpathSync(expected) });
+  expect(preparation).toEqual({ state: 'prepared', path: projectRealpath(expected) });
   const arena = preparation.path;
   expect(relative(context.commonGitDir, arena)).toBe(join('coral', 'staging', 'project-ignore'));
   expect(isAbsolute(relative(context.commonGitDir, arena))).toBe(false);
@@ -71,6 +73,25 @@ function expectRepositoryArena(projectDir: string, expectedCommonGitDir: string)
 }
 
 describe('project-ignore repository arena', () => {
+  it.runIf(process.platform === 'win32')('resolves a DOS short path to the same repository as Git', (ctx) => {
+    const repository = join(fixtureRoot, 'repository with a long name');
+    initRepository(repository);
+    const shortPath = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '[Console]::OutputEncoding = [Text.Encoding]::UTF8; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:CORAL_TEST_REPO).ShortPath',
+      ],
+      { env: { ...process.env, CORAL_TEST_REPO: repository }, windowsHide: true, encoding: 'utf8', timeout: 5000 },
+    ).trim();
+    if (shortPath === projectRealpath(repository)) ctx.skip('8.3 aliases are disabled on this volume');
+    const context = resolveProjectContext(shortPath);
+    expect(context).toMatchObject({ projectDir: projectRealpath(repository), gitRoot: projectRealpath(repository) });
+    expectRepositoryArena(shortPath, join(repository, '.git'));
+  });
+
   it('refuses a bare repository without classifying it as a no-repository working tree', () => {
     const bareRepository = join(fixtureRoot, 'bare.git');
     const plainDirectory = join(fixtureRoot, 'plain');
@@ -89,9 +110,9 @@ describe('project-ignore repository arena', () => {
       },
     });
     expect(plainContext).toMatchObject({
-      projectDir: realpathSync(plainDirectory),
+      projectDir: projectRealpath(plainDirectory),
       gitDir: null,
-      gitRoot: realpathSync(plainDirectory),
+      gitRoot: projectRealpath(plainDirectory),
       commonGitDir: null,
       excludePath: null,
     });
@@ -130,7 +151,7 @@ describe('project-ignore repository arena', () => {
 
     const context = resolveProjectContext(repository);
     expect(context).not.toBeNull();
-    expect(context.commonGitDir).toBe(realpathSync(join(repository, '.metadata')));
+    expect(context.commonGitDir).toBe(projectRealpath(join(repository, '.metadata')));
     expect(isRepositoryArenaAuthorized(context)).toBe(false);
     expect(existsSync(join(repository, '.metadata', 'coral'))).toBe(false);
   });
@@ -164,14 +185,19 @@ describe('project-ignore maintenance ownership', () => {
     const repositoryRoot = join(fixtureRoot, 'repository\nroot');
     const projectDir = join(repositoryRoot, 'nested\nproject');
     const home = join(fixtureRoot, 'fresh-home');
-    initRepository(repositoryRoot);
-    mkdirSync(join(projectDir, '.claude'), { recursive: true });
+    // Win32 rejects LF at directory creation. Pass the path directly to the
+    // owner there and check that resolution fails before it opens a lock.
+    const win32 = process.platform === 'win32';
+    if (!win32) {
+      initRepository(repositoryRoot);
+      mkdirSync(join(projectDir, '.claude'), { recursive: true });
+    }
     mkdirSync(home);
 
     const ownerScript = hookScript('project-ignore-owner.mjs');
     const child = spawnSync(process.execPath, [ownerScript, '--project-dir', projectDir, '--create-symlink'], {
       encoding: 'utf-8',
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -179,9 +205,9 @@ describe('project-ignore maintenance ownership', () => {
     const result = JSON.parse(child.stdout);
     expect(result).toMatchObject({
       status: 'refused',
-      artifacts: {
-        exclude: { state: 'refused', reason: 'project-path-unrepresentable' },
-      },
+      artifacts: win32
+        ? { symlink: { state: 'refused', reason: 'project-context-unresolvable' } }
+        : { exclude: { state: 'refused', reason: 'project-path-unrepresentable' } },
     });
     expect(child.stdout.trim()).toBe(JSON.stringify(result));
     expect(existsSync(join(home, '.coral'))).toBe(false);
@@ -203,7 +229,7 @@ describe('project-ignore maintenance ownership', () => {
       [hookScript('project-ignore-owner.mjs'), '--project-dir', repository, '--create-symlink'],
       {
         encoding: 'utf-8',
-        env: { ...process.env, HOME: home },
+        env: { ...process.env, HOME: home, USERPROFILE: home },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -238,7 +264,7 @@ describe('project-ignore maintenance ownership', () => {
       [hookScript('project-ignore-owner.mjs'), '--project-dir', repository, '--create-symlink'],
       {
         encoding: 'utf-8',
-        env: { ...process.env, HOME: home },
+        env: { ...process.env, HOME: home, USERPROFILE: home },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );

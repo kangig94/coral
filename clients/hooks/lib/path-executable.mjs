@@ -49,7 +49,7 @@ export function readMountTable(platform, storage) {
 
 function mountKind(path, mounts) {
   return (
-    mounts.find(([point]) => path === point || path.startsWith(point === '/' ? '/' : point + '/'))?.[1] ?? 'unknown'
+    mounts.find(([point]) => path === point || path.startsWith(point.endsWith(sep) ? point : point + sep))?.[1] ?? 'unknown'
   );
 }
 

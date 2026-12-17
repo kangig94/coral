@@ -31,6 +31,9 @@ let cachedBudgetBytes: number | undefined;
  */
 export function resolveEnvBudgetBytes(): number {
   if (cachedBudgetBytes !== undefined) return cachedBudgetBytes;
+  // Windows has no POSIX ARG_MAX. Keep the existing fallback budget without
+  // consulting a drive-relative /proc path or starting cmd.exe for getconf.
+  if (process.platform === 'win32') return Math.floor(ENV_BUDGET_FALLBACK_BYTES * ENV_BUDGET_HEADROOM_RATIO);
 
   let argMax: number | undefined;
 

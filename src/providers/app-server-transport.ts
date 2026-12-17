@@ -1,5 +1,6 @@
 import type { FailureDomainContainment } from '../infra/failure-domain.js';
 import { providerHostObservationSchema } from '../infra/provider-host-observation.js';
+import { raceTimeout } from '../infra/async.js';
 import { backendLog } from '../infra/backend-log.js';
 import {
   CUSTODY_PROCESS_TICKET_ENV,
@@ -366,7 +367,9 @@ export async function spawnProviderServerTransport(
   if (spawned.kind !== 'spawned') return spawned;
   bindProviderServerEvents(spawned.entry, spawned.pipes, params.runtime);
   const containmentDisposition =
-    params.detached === true ? await establishDetachedProviderServerIdentity(spawned.entry, params.runtime) : undefined;
+    params.detached === true
+      ? await establishDetachedProviderServerIdentity(spawned.entry, params.runtime, params.options)
+      : undefined;
   if (isHeldProviderServerSpawn(containmentDisposition)) return containmentDisposition;
   const containmentIdentity = containmentDisposition;
   if (containmentIdentity !== undefined) {
@@ -405,6 +408,7 @@ type ProviderProcessSettlement = {
   leafAbsent: ReturnType<typeof createFailureDomainContainmentObservation>['permitsIndependentAbsenceDecision'];
   leafObserved: boolean;
   placementAcknowledged: boolean;
+  windowsPlacement?: Promise<void>;
   unboundStartupAbsent(): boolean;
   ownsFailureDomain(): boolean;
   legacyGroupAbsent(): boolean;
@@ -461,6 +465,8 @@ function acceptProviderServerKill(settlement: ProviderProcessSettlement, runtime
       settlement.resolve();
       return;
     }
+    // Closing the wrapper's only job handle already requested tree termination.
+    if (settlement.windowsPlacement) return;
     const disposition = gracefulKillByPid(runtime, pid, incarnation);
     if ('settlement' in disposition) {
       settlement.custodyTermination = disposition.settlement;
@@ -496,6 +502,8 @@ function createProviderProcessSettlement(
         },
   );
   let wrapperReportedAbsent = false;
+  const windowsLocal = detached && runtime.env.platform() === 'win32';
+  let finishPlacement: (() => void) | undefined;
   let resolve!: () => void;
   let incarnation: ProcessIncarnation | null = null;
   const authority = liveChildAuthority(child);
@@ -520,6 +528,11 @@ function createProviderProcessSettlement(
     leafAbsent: leaf.permitsIndependentAbsenceDecision,
     leafObserved: false,
     placementAcknowledged: false,
+    windowsPlacement: windowsLocal
+      ? new Promise<void>((done) => {
+          finishPlacement = done;
+        })
+      : undefined,
     unboundStartupAbsent: () =>
       settlement.wrapperExited &&
       wrapperReportedAbsent &&
@@ -537,8 +550,10 @@ function createProviderProcessSettlement(
     },
     legacyGroupAbsent: () =>
       !detached ||
-      (child.pid !== undefined &&
-        observeUnattributableSpawnedProcessGroup(child.pid, runtime).kind === 'observed-absent'),
+      (windowsLocal
+        ? settlement.wrapperExited
+        : child.pid !== undefined &&
+          observeUnattributableSpawnedProcessGroup(child.pid, runtime).kind === 'observed-absent'),
     cessationProven: false,
     cleanupAbandoned: false,
     wrapperExited: false,
@@ -583,10 +598,13 @@ function createProviderProcessSettlement(
   };
   child.on('close', () => {
     wrapperClosed = true;
+    finishPlacement?.();
     observeCessation();
   });
   child.on('exit', () => {
     settlement.wrapperExited = true;
+    finishPlacement?.();
+    if (windowsLocal && settlement.providerIdentity === null) settlement.providerAbsent = true;
     reclaim();
   });
   child.on('spawn', () => {
@@ -599,6 +617,7 @@ function createProviderProcessSettlement(
     if (parsed.data.kind === 'provider-host-started') settlement.providerIdentity = parsed.data;
     else if (parsed.data.kind === 'provider-host-placed') {
       settlement.placementAcknowledged = true;
+      finishPlacement?.();
       observeCessation();
     } else {
       wrapperReportedAbsent = true;
@@ -762,24 +781,31 @@ async function spawnProviderServerProcess(
     ticket: options.custodyTicket,
     processToken: parseCustodyProcessTicket(options.custodyTicket).processToken,
   };
+  const windowsLocal = params.detached === true && runtime.env.platform() === 'win32';
   const child = runtime.process.spawn({
     command: process.execPath,
     ipc: true,
     args: [
       durableWrapperEntrypoint(),
-      '--provider-host',
+      windowsLocal ? '--windows-provider-host' : '--provider-host',
       command,
       ...options.args,
       custodyProcessArgument(custody.processToken),
     ],
     cwd: options.cwd === '' ? undefined : options.cwd,
-    ...(options.exactEnv
+    // A local Windows wrapper needs the daemon's environment to bind its Job
+    // Object. Give the provider its own environment over IPC after verification.
+    ...(options.exactEnv && !windowsLocal
       ? { env: { ...options.exactEnv, [CUSTODY_PROCESS_TICKET_ENV]: custody.ticket } }
-      : { envAdditions: { ...options.extraEnv, [CUSTODY_PROCESS_TICKET_ENV]: custody.ticket } }),
-    ...(params.detached === undefined ? {} : { detached: params.detached }),
+      : {
+          envAdditions: { ...(options.exactEnv ? {} : options.extraEnv), [CUSTODY_PROCESS_TICKET_ENV]: custody.ticket },
+        }),
+    ...(params.detached === undefined ? {} : { detached: params.detached && !windowsLocal }),
   });
   const processGroupCleanup =
-    params.detached === true && typeof child.pid === 'number' ? retainSpawnedProcessGroupCleanup(child) : null;
+    params.detached === true && !windowsLocal && typeof child.pid === 'number'
+      ? retainSpawnedProcessGroupCleanup(child)
+      : null;
   const processSettlement = createProviderProcessSettlement(
     child,
     params.detached === true,
@@ -872,6 +898,7 @@ async function terminateProviderServerProcess(
   if (
     !settlement.cleanupAbandoned &&
     settlement.detached &&
+    !settlement.windowsPlacement &&
     settlement.failureDomain?.hasEntered?.() !== true &&
     observeProviderHostLeaf(settlement)
   ) {
@@ -975,30 +1002,74 @@ function terminateUnownedProviderServer(
 async function establishDetachedProviderServerIdentity(
   entry: ProviderServerEntry,
   runtime: Runtime,
+  options: SpawnProviderServerOptions,
 ): Promise<RecordedContainmentIdentity | HeldProviderServerSpawn> {
-  const cleanup = entry.processSettlement.processGroupCleanup;
-  if (cleanup === null) {
-    const error = new ProcessContainmentError(
-      'process_identity_unverified',
-      `The spawned ${entry.provider} provider server (pid ${entry.pid}) has no retained process-group cleanup authority.`,
-      { provider: entry.provider, pid: entry.pid },
-    );
-    return settleFailedProviderServerSpawn(entry.processSettlement, runtime, error);
-  }
+  const { windowsPlacement } = entry.processSettlement;
+  if (windowsPlacement) {
+    const abort = (): void => acceptProviderServerKill(entry.processSettlement, runtime);
+    options.signal?.addEventListener('abort', abort, { once: true });
+    try {
+      if (!options.signal?.aborted)
+        await raceTimeout(
+          windowsPlacement,
+          resolveProviderServerInitializeTimeoutMs(options.initializeTimeoutMs),
+          runtime.time,
+        );
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
+    }
+    if (options.signal?.aborted)
+      return settleFailedProviderServerSpawn(
+        entry.processSettlement,
+        runtime,
+        createProviderServerSpawnAbortError(entry.provider, options.signal),
+      );
+    if (!entry.processSettlement.placementAcknowledged || entry.processSettlement.wrapperExited) {
+      return settleFailedProviderServerSpawn(
+        entry.processSettlement,
+        runtime,
+        new ProcessContainmentError(
+          'process_identity_unverified',
+          `The spawned ${entry.provider} provider server (pid ${entry.pid}) did not confirm Windows job placement.`,
+          { provider: entry.provider, pid: entry.pid },
+        ),
+      );
+    }
+  } else {
+    const cleanup = entry.processSettlement.processGroupCleanup;
+    if (cleanup === null) {
+      const error = new ProcessContainmentError(
+        'process_identity_unverified',
+        `The spawned ${entry.provider} provider server (pid ${entry.pid}) has no retained process-group cleanup authority.`,
+        { provider: entry.provider, pid: entry.pid },
+      );
+      return settleFailedProviderServerSpawn(entry.processSettlement, runtime, error);
+    }
 
-  const observation = observeRetainedSpawnedProcessGroup(cleanup, runtime);
-  if (observation.kind !== 'held-alive') {
-    const error = new ProcessContainmentError(
-      'process_identity_unverified',
-      `The spawned ${entry.provider} provider server (pid ${entry.pid}) has no attributable live process group.`,
-      { provider: entry.provider, pid: entry.pid },
-    );
-    return settleFailedProviderServerSpawn(entry.processSettlement, runtime, error);
+    const observation = observeRetainedSpawnedProcessGroup(cleanup, runtime);
+    if (observation.kind !== 'held-alive') {
+      const error = new ProcessContainmentError(
+        'process_identity_unverified',
+        `The spawned ${entry.provider} provider server (pid ${entry.pid}) has no attributable live process group.`,
+        { provider: entry.provider, pid: entry.pid },
+      );
+      return settleFailedProviderServerSpawn(entry.processSettlement, runtime, error);
+    }
   }
-
   let incarnation: ProcessIncarnation | null;
   try {
     incarnation = runtime.process.readProcessIncarnation(entry.pid, runtime.env.platform() as NodeJS.Platform);
+    if (
+      windowsPlacement &&
+      incarnation !== null &&
+      (options.custodyTicket === undefined ||
+        !custodyProcessTicketMatches(
+          parseCustodyProcessTicket(options.custodyTicket),
+          { pid: entry.pid, incarnation },
+          (path) => runtime.storage.readFileSync(path, 'utf-8'),
+        ))
+    )
+      incarnation = null;
   } catch {
     incarnation = null;
   }
@@ -1014,6 +1085,12 @@ async function establishDetachedProviderServerIdentity(
   const containmentIdentity = Object.freeze({ pid: entry.pid, incarnation, processGroupId: entry.pid });
   try {
     assertRecordedContainmentIdentity(containmentIdentity);
+    if (windowsPlacement) {
+      if (!entry.child.send) throw new Error('Windows provider launch channel is unavailable.');
+      entry.child.send({ kind: 'launch-windows-provider', env: options.exactEnv ?? null }, (error) => {
+        if (error) acceptProviderServerKill(entry.processSettlement, runtime);
+      });
+    }
   } catch (error: unknown) {
     return settleFailedProviderServerSpawn(
       entry.processSettlement,

@@ -80,6 +80,7 @@ export async function reapDurableCliProcess(
       {
         failureDomain: observation.failureDomain,
         maxRecordedRoots: 'childRoot' in record ? 1 : 0,
+        terminateWindowsWrapper: runtime.process.terminateWindowsProcess,
         clock,
         process: runtime.process,
         platform: runtime.env.platform() as NodeJS.Platform,

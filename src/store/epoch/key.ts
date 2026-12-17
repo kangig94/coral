@@ -1,7 +1,7 @@
+import { acquireEpochReader } from './directory-lock.js';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
-import { acquireSharedFileLockNoRepairSync, acquireSharedFileLockSync } from '../../infra/fs-lock.js';
 import type { Runtime } from '../../runtime/ports.js';
 import type { ResolvedStoreEpoch } from './types.js';
 
@@ -24,7 +24,7 @@ export function observeEpochKey(
   let observed: EpochKeyObservation;
   try {
     const lockEntry = runtime.storage.lstatSync(lockPath, { bigint: true });
-    release = acquireSharedFileLockNoRepairSync(lockPath, busyTimeoutMs);
+    release = acquireEpochReader(lockPath, 'observe', busyTimeoutMs);
     try {
       const lineage = lineageSchema.parse(
         JSON.parse(runtime.storage.readFileSync(join(dirname(epoch.path), LINEAGE_FILE), 'utf-8')) as unknown,
@@ -75,7 +75,7 @@ export function readOrCreateEpochKey(
   runtime: Pick<Runtime, 'storage' | 'ids' | 'env'>,
   epoch: ResolvedStoreEpoch,
 ): string {
-  const release = acquireSharedFileLockSync(join(dirname(epoch.path), '.lock'));
+  const release = acquireEpochReader(join(dirname(epoch.path), '.lock'), 'read');
   try {
     return readOrCreateEpochKeyUnderLock(runtime, epoch);
   } finally {

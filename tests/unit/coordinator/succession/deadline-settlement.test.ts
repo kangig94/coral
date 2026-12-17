@@ -27,6 +27,26 @@ import type { SuccessionPreparation } from '#src/coordinator/succession/protocol
 import type { SuccessionWriterEntitlement } from '#src/store/succession-writer-generation.js';
 import { VirtualTime, flushMicrotasks } from '#tools/simulation/core/virtual-time.js';
 
+it('keeps forwarding if the successor committed between observation and refusal', async () => {
+  const stopForwarding = vi.fn();
+  const attempt = { attemptId: 'concurrent-commit' };
+  const window = { attempt, writer: {}, stopForwarding } as unknown as CommitWindow;
+  const state = { stopWindowForwarding: stopForwarding } as unknown as CommitState;
+  const { closeFailedWindow } = createFailedCommitWindow(
+    { setLaunchFenceActive: vi.fn() } as unknown as SuccessionCommitPorts,
+    state,
+    { recordReleasePending: vi.fn(), abortAndReap: vi.fn(), successorServesBeforeRefusal: async () => 'serving' },
+  );
+  const outcome = await closeFailedWindow(
+    window,
+    { successorFingerprint: 'same', formatChanging: false },
+    new Error('deadline'),
+    { kind: 'target-change' },
+  );
+  expect(outcome).toEqual({ kind: 'serving', attempt });
+  expect(stopForwarding).not.toHaveBeenCalled();
+});
+
 it.each(['same-request', 'renewed-request', 'child-hold'])(
   'persists real serving timeouts through the commit runner and reclaim into cutover (%s)',
   async (request) => {
@@ -87,6 +107,7 @@ it.each(['same-request', 'renewed-request', 'child-hold'])(
         reconciler: () => ({ notifyObligationChange: notify }),
         setLaunchFenceActive: vi.fn(),
         waitHandover: { renew: vi.fn() },
+        listener: () => ({}),
         providerHosts: { reclaimTransferred: vi.fn() },
         storeDb: vi.fn(),
       } as unknown as SuccessionCommitPorts;

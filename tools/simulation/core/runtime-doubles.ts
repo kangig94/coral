@@ -1,4 +1,4 @@
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import type { EnvPort } from '../../../src/infra/port-types.js';
 import type {
   Disposable,
@@ -18,7 +18,7 @@ import { DEFAULT_CORAL_ROOT, DEFAULT_JOBS_DIR } from './constants.js';
 const DEFAULT_RUNTIME_ROOT = `/tmp/sim/${process.pid}`;
 const DEFAULT_HOME = join(DEFAULT_RUNTIME_ROOT, 'home');
 const DEFAULT_PATH = '/usr/bin';
-const DEFAULT_CWD = '/tmp/sim';
+const DEFAULT_CWD = resolve('/tmp/sim');
 const DEFAULT_PID = 12_345;
 const DEFAULT_PLATFORM = 'linux';
 const DEFAULT_ARCH = 'x64';

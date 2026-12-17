@@ -10,10 +10,39 @@ import type { IpcListener } from '#src/transport/ipc/server.js';
 
 import {
   createRealSuccessionAttemptPorts,
+  hasPendingSupervisorLaunch,
   installReplacementSupervisorChannel,
 } from '#src/runtime/succession-attempt.js';
 
 afterEach(() => vi.unstubAllEnvs());
+
+it.runIf(process.platform === 'win32')(
+  'keeps queued and running repair launches under the original supervising handle',
+  async () => {
+    vi.stubEnv('CORAL_LAUNCH_ADMISSION', '1');
+    const channel = Object.assign(new EventEmitter(), { connected: true, send: vi.fn() });
+    const supervisor = channel as unknown as ChildProcess;
+    installReplacementSupervisorChannel(supervisor);
+    const ports = createRealSuccessionAttemptPorts();
+    try {
+      expect(hasPendingSupervisorLaunch(supervisor)).toBe(false);
+      const first = ports.spawn('/fixture', 'first');
+      expect(hasPendingSupervisorLaunch(supervisor)).toBe(true);
+      channel.emit('message', { kind: 'coral-supervisor-attempt-spawned', attemptId: 'first', pid: 12345 });
+      await first.coordinatorPid;
+      const second = ports.spawn('/fixture', 'second');
+      second.on('error', () => {});
+      const refused = expect(second.coordinatorPid).rejects.toThrow('refused');
+      channel.emit('message', { kind: 'coral-supervisor-attempt-error', attemptId: 'second', reason: 'refused' });
+      await refused;
+      expect(hasPendingSupervisorLaunch(supervisor)).toBe(true);
+      channel.emit('message', { kind: 'coral-supervisor-attempt-exit', attemptId: 'first', exitCode: 0 });
+      expect(hasPendingSupervisorLaunch(supervisor)).toBe(false);
+    } finally {
+      channel.emit('disconnect');
+    }
+  },
+);
 
 it('rejects the launch and consumes both spawn failures when the supervisor disconnects before its reply', async () => {
   vi.stubEnv('CORAL_LAUNCH_ADMISSION', '1');

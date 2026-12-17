@@ -1,9 +1,11 @@
+import { join, resolve } from 'node:path';
 import { proveResultArtifactsDurable, proveResultArtifactsDurableAsync } from '#src/jobs/terminal/artifact.js';
 import type { StorageBigIntStat, StoragePort } from '#src/infra/port-types.js';
 import { describe, expect, it, vi } from 'vitest';
 
-const jobsRoot = '/coral/exports/jobs';
-const resultPath = `${jobsRoot}/a/executions/1/result.md`;
+const exportsRoot = resolve('/coral/exports');
+const jobsRoot = join(exportsRoot, 'jobs');
+const resultPath = join(jobsRoot, 'a/executions/1/result.md');
 
 function fakeStorage(stat: { ctimeNs: bigint | undefined; size?: bigint }) {
   const file = (): StorageBigIntStat => ({
@@ -33,14 +35,14 @@ describe('proveResultArtifactsDurable', () => {
   it('should force every directory naming the artifacts once, up to the exports root', () => {
     const storage = fakeStorage({ ctimeNs: 7n });
 
-    expect(proveResultArtifactsDurable(storage, [resultPath, `${jobsRoot}/b/result.md`], jobsRoot)).toBe(true);
+    expect(proveResultArtifactsDurable(storage, [resultPath, join(jobsRoot, 'b/result.md')], jobsRoot)).toBe(true);
     expect(storage.syncDirectoryDurableSync.mock.calls.map(([directory]) => directory)).toEqual([
-      `${jobsRoot}/a/executions/1`,
-      `${jobsRoot}/a/executions`,
-      `${jobsRoot}/a`,
+      join(jobsRoot, 'a/executions/1'),
+      join(jobsRoot, 'a/executions'),
+      join(jobsRoot, 'a'),
       jobsRoot,
-      '/coral/exports',
-      `${jobsRoot}/b`,
+      exportsRoot,
+      join(jobsRoot, 'b'),
     ]);
   });
 
@@ -104,7 +106,7 @@ describe('proveResultArtifactsDurableAsync', () => {
 
   it('should keep the artifacts it finished when a proof stops part way', async () => {
     const storage = fakeStorage({ ctimeNs: 7n });
-    const second = `${jobsRoot}/b/result.md`;
+    const second = join(jobsRoot, 'b/result.md');
     const stop = new AbortController();
     storage.syncFileDataDurable.mockImplementation(async (path) => {
       if (path === second) stop.abort();

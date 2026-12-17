@@ -1,9 +1,16 @@
 // Shared plugin path helpers for hook scripts.
 
 import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { coralStateRoot } from './hook-utils.mjs';
+
+// Git Bash uses MSYS paths. A native drive colon would split a PATH entry in two.
+export function bashPath(path) {
+  if (process.platform !== 'win32') return path;
+  return path.replaceAll('\\', '/').replace(/^([a-z]):\//iu, (_, drive) => `/${drive.toLowerCase()}/`);
+}
 
 export function exportsJobsDir(flavor) {
   const base = flavor === 'dev' ? 'exports-dev' : 'exports';
@@ -37,7 +44,11 @@ export function projectTmpDir(projectDir) {
 // canonical `/tmp/coral` is not), so a wrapper can record its own liveness here.
 // Tests set CORAL_WORK_ROOT_OVERRIDE to redirect it.
 export function sandboxTmpDir() {
-  return process.env.CORAL_WORK_ROOT_OVERRIDE || join('/tmp', `claude-${process.getuid?.() ?? 0}`);
+  if (process.env.CORAL_WORK_ROOT_OVERRIDE) return process.env.CORAL_WORK_ROOT_OVERRIDE;
+  // Windows has a per-user temp directory and no uid. A drive-relative /tmp
+  // would split the same session's records across working drives.
+  if (process.platform === 'win32') return tmpdir();
+  return join('/tmp', `claude-${process.getuid?.() ?? 0}`);
 }
 
 // Resolves the project directory for hooks that mutate per-project state.

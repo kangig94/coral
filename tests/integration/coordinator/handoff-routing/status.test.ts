@@ -20,6 +20,7 @@ import {
   handoffRoutingStatusStoreSchema,
   publishGenerationCoordinatedHandoffRoutingTransitions,
   readHandoffRoutingStatus as readHandoffRoutingStatusWithRuntime,
+  readHandoffRoutingStatusWithOwnerObservations,
   resolveHandoffRoutingStatus,
   reconcileHandoffRoutingStatus,
   type DurableHandoffRoutingBasis,
@@ -362,6 +363,59 @@ describe('handoff-routing/status', () => {
         }),
       }),
     );
+  });
+
+  it.each([
+    { errcode: 261, failures: 1, attempts: 2, kind: 'current' },
+    { errcode: 261, failures: 10, attempts: 4, kind: 'undeterminable' },
+    { errcode: 10, failures: 1, attempts: 1, kind: 'undeterminable' },
+  ])(
+    'bounds snapshot retries for $failures failures with SQLite code $errcode',
+    async ({ errcode, failures, attempts, kind }) => {
+      const path = databasePath();
+      await committed(path, [selection('busy', 1), terminal('busy', 2, 1)]);
+      let opens = 0;
+      const storage: StoragePort = {
+        ...runtime.storage,
+        openSqliteDatabaseSync: (candidate, options) => {
+          if (++opens <= failures) throw Object.assign(new Error('injected open failure'), { errcode });
+          return runtime.storage.openSqliteDatabaseSync(candidate, options);
+        },
+      };
+      const result = await readHandoffRoutingStatusWithOwnerObservations({ ...runtime, storage }, path);
+      expect(result.kind).toBe(kind);
+      if (kind === 'undeterminable') expect(result).toMatchObject({ errcode });
+      expect(opens).toBe(attempts);
+    },
+  );
+
+  it('retries a busy WAL recovery before mutation without duplicating a terminal record', async () => {
+    const path = databasePath();
+    const selected = await committed(path, [selection('recovering', 1)]);
+    let injected = false;
+    const storage: StoragePort = {
+      ...runtime.storage,
+      openSqliteDatabaseSync: (candidate, options) => {
+        const db = runtime.storage.openSqliteDatabaseSync(candidate, options);
+        return {
+          prepare(sql) {
+            if (candidate === path && !options?.readOnly && !injected && sql === 'PRAGMA user_version') {
+              injected = true;
+              throw Object.assign(new Error('WAL recovery'), { errcode: 261 });
+            }
+            return db.prepare(sql);
+          },
+          exec: (sql) => db.exec(sql),
+          close: () => db.close(),
+        };
+      },
+    };
+    const outcome = await publishGenerationCoordinatedHandoffRoutingTransitions({ ...runtime, storage }, path, [
+      terminal('recovering', 2, selected.sequence),
+    ]);
+    expect(injected).toBe(true);
+    expect(outcome.kind).toBe('committed');
+    expect(records(path)).toHaveLength(2);
   });
 
   it('keeps an uncertain resolution commit observable and retries it without claiming success', async () => {

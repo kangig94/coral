@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -37,6 +38,8 @@ import {
   createStoreProviderEventEffectPort,
   type ProviderEventApplicationDeps,
 } from '#src/coordinator/services/provider-event-application.js';
+
+const PROJECT_ROOT = resolve('/project');
 
 const mockState = vi.hoisted(() => ({
   tmpHome: '',
@@ -117,7 +120,7 @@ function seedOperation(): { jobId: string; sessionId: string; identity: Provider
   seedTestSessionProjection(progressStore.getDb(), {
     jobId,
     provider: 'codex',
-    projectRoot: '/project',
+    projectRoot: PROJECT_ROOT,
     backendNamespace: BACKEND_NAMESPACE,
   });
   progressStore.appendLaunchRequested(jobId, {
@@ -125,13 +128,13 @@ function seedOperation(): { jobId: string; sessionId: string; identity: Provider
     execution: 1,
     owner: { kind: 'provider-session', id: jobId },
     provider: 'codex',
-    projectRoot: '/project',
+    projectRoot: PROJECT_ROOT,
     backendNamespace: BACKEND_NAMESPACE,
     jobKind: 'provider',
     pool: 'default',
     enqueueSequence: 1,
     providerAction: 'exec',
-    request: { prompt: 'test', cwd: '/project', bypassPermissions: false, coralEnv: {} },
+    request: { prompt: 'test', cwd: PROJECT_ROOT, bypassPermissions: false, coralEnv: {} },
     createdAt: new Date(runtime.time.now()).toISOString(),
   });
 
@@ -188,7 +191,7 @@ beforeEach(() => {
     reducers: composeReducers(jobsRegistry, discussRegistry, workflowRegistry),
   });
   conversationManager = new ConversationManager(
-    '/project',
+    PROJECT_ROOT,
     runtime,
     (cb) => progressStore.commit(cb),
     progressStore.getDb(),

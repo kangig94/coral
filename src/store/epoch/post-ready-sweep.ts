@@ -1,9 +1,10 @@
+import { attemptEpochMove } from './directory-lock.js';
 import type { RecoveryObservation } from '../../recovery/phase-observation.js';
 import { sameEpoch } from './identity.js';
 import { removeTreeNoFollowSync } from '../../infra/remove-tree.js';
 import { type StoragePort } from '../../infra/port-types.js';
 import { type Runtime } from '../../runtime/ports.js';
-import { attemptExclusiveFileLockSync, type FileLockLease } from '../../infra/fs-lock.js';
+import { type FileLockLease } from '../../infra/fs-lock.js';
 import { basename, join } from 'node:path';
 import { readEpochKey, readOrCreateEpochKey } from './key.js';
 import { observeStorePath } from '../path-observation.js';
@@ -69,7 +70,7 @@ async function removeWhileExclusivelyLockedAsync(
   lockPath: string,
   targetPath: string,
 ): Promise<LockedRemoval> {
-  const attempt = attemptExclusiveFileLockSync(lockPath);
+  const attempt = attemptEpochMove(lockPath);
   if (attempt.kind === 'malformed') return removeAfterReapingRenameAsync(runtime, dbDir, targetPath);
   if (attempt.kind === 'unobservable') {
     auditSweepFailure(lockPath, attempt.cause);
@@ -77,21 +78,21 @@ async function removeWhileExclusivelyLockedAsync(
   }
   if (attempt.kind === 'contended') return 'locked';
   const reapingPath = renameForReaping(runtime, dbDir, targetPath);
-  const removal =
-    reapingPath === null
-      ? 'removed'
-      : reapingPath === targetPath
-        ? 'target-failed'
-        : (await removeDuringPostReadySweep(runtime.storage, dbDir, reapingPath))
-          ? 'removed'
-          : 'target-failed';
+  // Windows holds a store-wide publication guard. Once renamed, the
+  // residue no longer needs it. Never block sibling readers across an await.
+  const remove = async (): Promise<LockedRemoval> => {
+    if (reapingPath === null) return 'removed';
+    if (reapingPath === targetPath) return 'target-failed';
+    return (await removeDuringPostReadySweep(runtime.storage, dbDir, reapingPath)) ? 'removed' : 'target-failed';
+  };
+  const removal = process.platform === 'win32' ? undefined : await remove();
   try {
     attempt.lease();
   } catch (error: unknown) {
     auditSweepFailure(lockPath, error);
     return 'lock-release-failed';
   }
-  return removal;
+  return removal ?? remove();
 }
 
 async function removeAfterReapingRenameAsync(
@@ -119,7 +120,7 @@ async function retainUnmarkedReapingDirectory(
   if (lock.kind === 'unobservable') return 'unobservable';
   let release: FileLockLease | undefined;
   if (lock.kind === 'proven') {
-    const attempt = attemptExclusiveFileLockSync(lockPath);
+    const attempt = attemptEpochMove(lockPath);
     if (attempt.kind === 'contended') return 'locked';
     if (attempt.kind === 'malformed') return 'unobservable';
     if (attempt.kind === 'unobservable') {

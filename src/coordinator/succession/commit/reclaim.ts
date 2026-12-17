@@ -47,6 +47,15 @@ export function createCommitReclaim(ports: SuccessionCommitPorts, dependencies: 
   const { runtime } = ports;
   const { closePause, clearAttempt, writersOrThrow, childHoldBlockers, reclaimIncumbentWriter } = dependencies;
 
+  function resumeIncumbent(): void {
+    closePause();
+    const listener = ports.listener();
+    if (!listener.relay) return;
+    listener.relay.setServing(true);
+    void listener.resumeConnections?.();
+    for (const entry of listener.compatibilityListeners ?? []) void entry.resumeConnections?.();
+  }
+
   function wakeForRetry(retry: AttemptRetry): void {
     if (retry.kind === 'transient') ports.reconciler().notifyObligationChange();
   }
@@ -60,7 +69,7 @@ export function createCommitReclaim(ports: SuccessionCommitPorts, dependencies: 
   ): Promise<SuccessionLaunchSettlement | null> {
     const attemptId = failure.attempt?.attemptId ?? failure.preparation.attemptId;
     if (failure.writer === null) {
-      closePause();
+      resumeIncumbent();
       const settlement = await clearAttempt(attemptId, (intent) => {
         const retainedIntent: UpgradeIntent = {
           ...intent,
@@ -123,7 +132,7 @@ export function createCommitReclaim(ports: SuccessionCommitPorts, dependencies: 
     writers.adoptProviderOperationAdmission(reclaimed.providerOperationAdmission);
     ports.providerHosts.reclaimTransferred();
     ports.setLaunchFenceActive(false);
-    closePause();
+    resumeIncumbent();
     const settlement = await clearAttempt(attemptId, (intent) => {
       const reclaimedIntent: UpgradeIntent = {
         ...intent,

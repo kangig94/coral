@@ -9,6 +9,28 @@ import { CLI_HANDOFF_GUARD_ENV } from '#src/coordinator/handoff-routing/wait-inv
 
 const context = { inputTokens: ['original', 'message'] };
 const workDir = fixtureCanonicalWorkDir('/recorded/workspace');
+const commandWorkDir = process.platform === 'win32' ? `'${workDir}'` : workDir;
+
+function captureOperatorArguments(command: string): string[] {
+  if (process.platform === 'win32') {
+    const script = [
+      "$ProgressPreference = 'SilentlyContinue'",
+      '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+      'function coral-cli { ConvertTo-Json -Compress -InputObject (@($PWD.Path) + $args) }',
+      command,
+    ].join('\n');
+    const output = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    return JSON.parse(output) as string[];
+  }
+  return execFileSync('bash', ['-c', `function coral-cli() { printf '%s\\0' "$PWD" "$@"; }\n${command}`])
+    .toString()
+    .split('\0')
+    .slice(0, -1);
+}
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -152,22 +174,20 @@ it.each([
     { inputTokens: ['message with spaces'] },
   );
   expect(output.text.split('\n').filter((line) => /^command=coral-cli (codex|claude) /u.test(line))).toEqual([
-    "command=coral-cli codex --work-dir /recorded/workspace -i 'message with spaces'",
-    "command=coral-cli claude --work-dir /recorded/workspace -i 'message with spaces'",
+    `command=coral-cli codex --work-dir ${commandWorkDir} -i 'message with spaces'`,
+    `command=coral-cli claude --work-dir ${commandWorkDir} -i 'message with spaces'`,
   ]);
 });
 
 it.each([
   ['message with spaces', "agent's message", '$HOME `printf expanded` $(printf expanded)', 'a; echo expanded'],
+  ['C:\\작업 공간\\agent’s “notes”', 'a,b', '@name', 'tab\r\n$HOME `n'],
   ['first line\nsecond line\n', 'tabs\there', '\\literal\\', '"quoted"'],
 ])('shell-quotes caller tokens without expansion or loss: %j', (...inputTokens) => {
   const command = renderJobsOperatorCommand({ kind: 'send-job', jobId: 'job-1', inputTokens });
   expect(command.split('\n')).toHaveLength(1);
-  const args = execFileSync('bash', ['-c', `function coral-cli() { printf '%s\\0' "$@"; }\n${command}`])
-    .toString()
-    .split('\0')
-    .slice(0, -1);
-  expect(args).toEqual(['jobs', 'send', 'job-1', '-i', ...inputTokens]);
+  const args = captureOperatorArguments(command);
+  expect(args).toEqual([process.cwd(), 'jobs', 'send', 'job-1', '-i', ...inputTokens]);
 });
 
 it('lists all projects from the current directory before rerunning from the job work directory', () => {
@@ -230,7 +250,7 @@ it.each([
     );
     expect(output.exitCode).toBe(1);
     expect(output.text).toContain('This attempt was not admitted and delivered no input.');
-    expect(output.text).toContain(workDir);
+    expect(output.text).toContain(JSON.stringify(workDir));
     expect(output.text).toContain('failure belongs to the owning workflow operation workflow-1');
     expect(output.text.includes('An earlier invocation may have delivered')).toBe(priorDeliveryUncertain === true);
     expect(output.text).not.toMatch(/command=|coral-cli|start a new|retry|resend|choose|verify|pipe|resupply/iu);
@@ -319,8 +339,8 @@ it('offers fresh provider launches for pre-generation jobs without a wait', () =
   expect(output.text).toContain('not continuable');
   expect(output.text).not.toContain('jobs wait');
   expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
-    'command=coral-cli codex --work-dir /recorded/workspace -i original message',
-    'command=coral-cli claude --work-dir /recorded/workspace -i original message',
+    `command=coral-cli codex --work-dir ${commandWorkDir} -i original message`,
+    `command=coral-cli claude --work-dir ${commandWorkDir} -i original message`,
   ]);
 });
 
@@ -393,8 +413,8 @@ it('explains profile selection without promising an unavailable detail binding',
   expect(output.text).not.toContain('job detail');
   expect(output.text).toContain('This does not continue this conversation');
   expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
-    'command=coral-cli codex --work-dir /recorded/workspace -i original message',
-    'command=coral-cli claude --work-dir /recorded/workspace -i original message',
+    `command=coral-cli codex --work-dir ${commandWorkDir} -i original message`,
+    `command=coral-cli claude --work-dir ${commandWorkDir} -i original message`,
   ]);
 });
 
@@ -410,8 +430,8 @@ it.each(['profile_mismatch', 'pre_generation_job'] as const)(
       'Coral does not retain stdin content. Pipe the same original input into the command you run.',
     );
     expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
-      'command=coral-cli codex --work-dir /recorded/workspace -i -',
-      'command=coral-cli claude --work-dir /recorded/workspace -i -',
+      `command=coral-cli codex --work-dir ${commandWorkDir} -i -`,
+      `command=coral-cli claude --work-dir ${commandWorkDir} -i -`,
     ]);
   },
 );
@@ -476,8 +496,8 @@ it.each([
     expect(output.text).toContain('Read the execution result.');
     expect(output.text.split('\n').filter((line) => line.startsWith('command='))).toEqual([
       'command=coral-cli jobs wait job-1',
-      `command=coral-cli codex --work-dir /recorded/workspace -i ${inputTokens.join(' ')}`,
-      `command=coral-cli claude --work-dir /recorded/workspace -i ${inputTokens.join(' ')}`,
+      `command=coral-cli codex --work-dir ${commandWorkDir} -i ${inputTokens.join(' ')}`,
+      `command=coral-cli claude --work-dir ${commandWorkDir} -i ${inputTokens.join(' ')}`,
     ]);
     expect(
       output.text.includes(
@@ -538,10 +558,7 @@ it('quotes the recorded provider work directory without changing how caller-rela
     workDir: recordedWorkDir,
     inputTokens,
   });
-  const values = execFileSync('bash', ['-c', `function coral-cli() { printf '%s\\0' "$PWD" "$@"; }\n${command}`])
-    .toString()
-    .split('\0')
-    .slice(0, -1);
+  const values = captureOperatorArguments(command);
   expect(values).toEqual([
     process.cwd(),
     'codex',

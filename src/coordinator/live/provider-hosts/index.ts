@@ -46,14 +46,20 @@ import {
   createProviderServerLease,
   type ProviderServerLease,
 } from './lease.js';
-import { attachHostNotificationListener, clearIdleTimer, maybeArmIdleTimer, parseIdleTimeoutMs } from './idle.js';
+import {
+  attachHostNotificationListener,
+  clearIdleTimer,
+  HOST_IDLE_TIMEOUT,
+  maybeArmIdleTimer,
+  parseIdleTimeoutMs,
+} from './idle.js';
 import {
   closeProviderServerEntry as closeEntry,
   createProviderHostContainmentReaper,
   shutdownHandle,
   type ProviderHostContainmentReaper,
 } from './drain.js';
-import { cloneSpec, ensureProviderServerHandle } from './recovery.js';
+import { cloneSpec, ensureProviderServerHandle, UNEXPECTED_HOST_EXIT } from './recovery.js';
 import {
   disposeStoppedProviderProxySetAcquisition,
   ensureProviderProxySet,
@@ -349,7 +355,7 @@ function waitForAcquisitionOutcome(
 
 const MAX_AUTOMATIC_RECLAMATION_ATTEMPTS = 3;
 const AUTOMATIC_RECLAMATION_RETRY_DELAY_MS = 1_000;
-const IDLE_CLOSE_ACQUISITION_WAIT_MS = 30_000;
+const RETIREMENT_ACQUISITION_WAIT_MS = 30_000;
 
 type ProviderHostClosingRecord = Readonly<{
   ref: HostRef;
@@ -1018,7 +1024,7 @@ export class DefaultProviderHostManager
     const slot = this.admissionSlotFor(spec, options?.jobId);
     try {
       return await this.admission.withFreshPlacement(slot, async (reservation) => {
-        await this.waitForIdleClose(slot, options?.signal);
+        await this.waitForHostRetirement(slot, options?.signal);
         this.assertAdmissionSlotNotClosing(slot);
         const { lease, entry, pin } = await this.acquireHostLease(spec, options, { slot, reservation });
         return this.managedSession(lease, entry, pin);
@@ -1476,17 +1482,20 @@ export class DefaultProviderHostManager
     throw new Error(`provider_host_draining: ${cause.message}`, { cause });
   }
 
-  private async waitForIdleClose(slot: AdmissionSlotKey, signal?: AbortSignal): Promise<void> {
+  private async waitForHostRetirement(slot: AdmissionSlotKey, signal?: AbortSignal): Promise<void> {
+    // A failed turn can become terminal before the host's absence is confirmed.
+    // Join its existing cleanup just as for idle retirement. Eviction and
+    // shutdown still refuse fresh placement, and a hold never frees the slot.
     const match = [...this.closingEntries.entries()].find(
       ([entry, closing]) =>
         this.admissionSlotFor(entry.spec, entry.jobId) === slot &&
-        closing.detail === 'idle timeout expired' &&
+        (closing.detail === HOST_IDLE_TIMEOUT || closing.detail === UNEXPECTED_HOST_EXIT) &&
         entry.closePromise === closing.operation,
     );
     if (match === undefined) return;
     const [, closing] = match;
     const deadline = new AbortController();
-    const timer = this.runtime.time.setTimeout(() => deadline.abort(), IDLE_CLOSE_ACQUISITION_WAIT_MS);
+    const timer = this.runtime.time.setTimeout(() => deadline.abort(), RETIREMENT_ACQUISITION_WAIT_MS);
     try {
       await waitForClose(
         closing.operation,

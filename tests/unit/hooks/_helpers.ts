@@ -136,7 +136,7 @@ export function runHook(
     env.CORAL_WORK_ROOT_OVERRIDE = env.TMPDIR;
   }
 
-  const result = spawnSync('node', [hookPath, ...args], {
+  const result = spawnSync(process.execPath, [hookPath, ...args], {
     input: JSON.stringify(stdinJson),
     encoding: 'utf-8',
     env,
@@ -181,7 +181,7 @@ export async function runHookAsync(
   }
 
   return await new Promise<HookRunResult>((resolve, reject) => {
-    const child = spawn('node', [hookPath], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [hookPath], { env, stdio: ['pipe', 'pipe', 'pipe'] });
 
     let stdout = '';
     let stderr = '';

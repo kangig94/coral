@@ -1,3 +1,6 @@
+import { resolveProviderLaunch, windowsCommandName } from '../infra/windows-shell.js';
+import type { PreflightRuntime, ProviderPreflightRuntime } from './contract.js';
+
 export type ExecutionLifetime = 'host' | 'session' | 'turn';
 
 export type ProviderExecutionPlan<Host = unknown, Session = unknown, Turn = unknown> = Readonly<{
@@ -152,4 +155,31 @@ export function allExecutionLifetimes(): ReadonlySet<ExecutionLifetime> {
 
 export function hostExecutionLifetime(): ReadonlySet<ExecutionLifetime> {
   return new Set(['host']);
+}
+
+export function exactPreflightCommand(
+  input: PreflightRuntime & { platform: string; cwd: string },
+  env: Readonly<Record<string, string>>,
+): ProviderPreflightRuntime['runExact'] {
+  return async (command, args, options = {}) => {
+    let launch: ReturnType<typeof resolveProviderLaunch>;
+    try {
+      launch = resolveProviderLaunch(
+        windowsCommandName(command, input.platform),
+        args,
+        env,
+        (path) => input.storage.statSync(path),
+        input.platform,
+      );
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      return { stdout: '', stderr: '', status: null, error };
+    }
+    return input.process.exec(launch.command, launch.args, {
+      ...options,
+      cwd: input.cwd,
+      env: { ...env },
+      ...(input.platform === 'win32' ? { shell: false } : {}),
+    });
+  };
 }

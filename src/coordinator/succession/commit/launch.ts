@@ -103,7 +103,9 @@ export function createCommitLaunch(
       if (attempt === null) return;
       state.attemptAbort.abort();
 
-      state.stopWindowForwarding?.();
+      // Windows holds sockets locally until the durable decision. Leave
+      // forwarding intact in case the successor has just committed.
+      if (!ports.listener().relay) state.stopWindowForwarding?.();
       await attempt.abort().catch(() => {});
       await state.supervision;
     },

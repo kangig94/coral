@@ -337,7 +337,10 @@ export function spawnRoleProcess(
 
   const state = createHeldRoleSpawnState(child);
   const holdFailedSpawn = (error: RoleSpawnError): HeldRoleSpawn => {
-    if (options.detached) return holdDetachedRoleSpawn(child, ports, error);
+    // A Windows proxy cannot host providers until its guardian binds the job
+    // and arms it. Before identity capture only the exact child can be reaped.
+    const unarmedWindowsProxy = ports.platform === 'win32' && role === 'proxy';
+    if (options.detached && !unarmedWindowsProxy) return holdDetachedRoleSpawn(child, ports, error);
     const subject = { kind: 'process', pid: child.pid ?? null } as const;
     const operatorExit = operatorExitFor(subject);
     const retry = async (signal?: AbortSignal): Promise<RoleSpawnCleanupDisposition<typeof subject>> => {

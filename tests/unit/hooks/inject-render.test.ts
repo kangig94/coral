@@ -241,8 +241,9 @@ describe('renderInject path aliases', () => {
   });
 
   it('leaves CORAL_PROJECT placeholder when projectDir is absent', () => {
+    const pluginRoot = pluginRootWith('project: {{CORAL_PROJECT}}\nmethods: {{CORAL_METHODS}}');
     const out = renderInject({
-      pluginRoot: pluginRootWith('project: {{CORAL_PROJECT}}\nmethods: {{CORAL_METHODS}}'),
+      pluginRoot,
       projectDir: undefined,
       sessionId: 's',
       asOwner: true,
@@ -250,6 +251,6 @@ describe('renderInject path aliases', () => {
       kbEnabled: true,
     });
     expect(out).toContain('project: {{CORAL_PROJECT}}');
-    expect(out).toMatch(/methods: .+\/methods\/$/);
+    expect(out.endsWith(`methods: ${join(pluginRoot, 'methods')}/`)).toBe(true);
   });
 });

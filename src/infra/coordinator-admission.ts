@@ -2,6 +2,7 @@ import { closeHandle } from './ipc-handle.js';
 import { receiveLaunchStatus } from './launch-status.js';
 import { publishLaunchAdmission, readLaunchAdmission, removeOwnLaunchAdmission } from './launch-admission-record.js';
 import { probeProcessIncarnation, type ProcessIncarnation } from './node-process.js';
+import { listenForWindowsRetirement } from './windows-coordinator-retirement.js';
 
 type AdmissionMessage = Readonly<{
   kind: 'coral-launch-admit';
@@ -96,6 +97,26 @@ export async function claimCoordinatorLaunch(): Promise<boolean> {
         )
           receiveLaunchStatus(runDir, value.status);
       });
+      if (process.platform === 'win32') {
+        // A replacement supervisor can inherit this launch as soon as we publish.
+        // Even if startup blocks the event loop, it must be able to queue TERM
+        // before starting its grace period. Before bootstrap there is no handler.
+        void listenForWindowsRetirement(message.launchId, childIncarnation, () => {
+          if (!process.emit('SIGTERM')) process.exit(1);
+        })
+          .then((server) => {
+            if (settled || !process.connected) {
+              server.close();
+              return finish(false);
+            }
+            publish(message, childIncarnation);
+          })
+          .catch(() => finish(false));
+        return;
+      }
+      publish(message, childIncarnation);
+    };
+    const publish = (message: AdmissionMessage, childIncarnation: ProcessIncarnation): void => {
       launchId = message.launchId;
       publishLaunchAdmission(message.runDir, {
         version: 1,

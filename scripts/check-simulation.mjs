@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+const tsc = fileURLToPath(import.meta.resolve('typescript/bin/tsc'));
 
-execFileSync(npx, ['tsc', '-p', 'tsconfig/simulation.json'], { stdio: 'inherit' });
-execFileSync('node', ['scripts/verify-simulation-sealing.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, [tsc, '-p', 'tsconfig/simulation.json'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['scripts/verify-simulation-sealing.mjs'], { stdio: 'inherit' });

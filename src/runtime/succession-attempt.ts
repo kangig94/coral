@@ -10,9 +10,17 @@ import type { TimePort } from '../infra/port-types.js';
 export type SuccessionAttemptProcess = ChildProcess & { coordinatorPid?: Promise<number> };
 
 let replacementSupervisor: ChildProcess | null = null;
+// A request may already be queued on a stalled supervisor before its child
+// has a PID or a durable admission. Only a terminal reply clears that risk.
+const pendingLaunches = new WeakMap<ChildProcess, Set<SuccessionAttemptProcess>>();
+
+export function hasPendingSupervisorLaunch(supervisor: ChildProcess): boolean {
+  return (pendingLaunches.get(supervisor)?.size ?? 0) > 0;
+}
 
 export function installReplacementSupervisorChannel(supervisor: ChildProcess): void {
   replacementSupervisor = supervisor;
+  if (process.platform === 'win32' && !pendingLaunches.has(supervisor)) pendingLaunches.set(supervisor, new Set());
   supervisor.once('disconnect', () => {
     if (replacementSupervisor === supervisor) replacementSupervisor = null;
   });
@@ -37,6 +45,7 @@ export interface SuccessionAttemptPorts {
 function requestSupervisedAttempt(bundleDir: string, attemptId: string): SuccessionAttemptProcess {
   const supervisor = (replacementSupervisor?.connected ? replacementSupervisor : process) as ChildProcess;
   const processView = new EventEmitter() as SuccessionAttemptProcess;
+  const pending = pendingLaunches.get(supervisor);
   let pid: number | undefined;
   let connected = true;
   let exitCode: number | null = null;
@@ -103,6 +112,7 @@ function requestSupervisedAttempt(bundleDir: string, attemptId: string): Success
           closeHandle(handle);
         break;
       case 'coral-supervisor-attempt-exit':
+        pending?.delete(processView);
         connected = false;
         exitCode = 'exitCode' in message && typeof message.exitCode === 'number' ? message.exitCode : null;
         signalCode =
@@ -118,6 +128,7 @@ function requestSupervisedAttempt(bundleDir: string, attemptId: string): Success
         processView.emit('disconnect');
         break;
       case 'coral-supervisor-attempt-error': {
+        pending?.delete(processView);
         const error = new Error('reason' in message ? String(message.reason) : 'Supervisor refused succession launch');
         connected = false;
         supervisor.off('message', onMessage);
@@ -141,6 +152,7 @@ function requestSupervisedAttempt(bundleDir: string, attemptId: string): Success
   };
   supervisor.on('message', onMessage);
   supervisor.once('disconnect', onDisconnect);
+  pending?.add(processView);
   supervisor.send?.({ kind: 'coral-supervisor-start-attempt', attemptId, bundleDir });
   return processView;
 }

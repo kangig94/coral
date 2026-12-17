@@ -1,5 +1,5 @@
 import { fixtureCanonicalWorkDir } from '#tests/helpers/canonical-work-dir.js';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ExecutionFinisher, readExecutionFinishingState } from '#src/jobs/finishing.js';
@@ -168,7 +168,7 @@ function launcher(f: ReturnType<typeof fixture>) {
     reducers: f.h.ctx.reducers,
     eventBus: new TypedEventBus(),
   });
-  const conversations = new ConversationManager('/workspace', f.runtime, f.h.commit, f.h.db);
+  const conversations = new ConversationManager(fixtureCanonicalWorkDir('/workspace'), f.runtime, f.h.commit, f.h.db);
   const admission = new LaunchCoordinator({ runtime: f.runtime });
   const finisher = new ExecutionFinisher({
     time: f.runtime.time,
@@ -513,7 +513,7 @@ describe('conversation retention belongs to every committed execution', () => {
     let recovered = false;
     vi.spyOn(f.runtime.storage, 'writeAtomicDurableSync').mockImplementation((path, data, options) => {
       const durable = write(path, data, options);
-      if (!durable && publishedIntent === undefined && path.includes('.provider-artifact-discard.v2/'))
+      if (!durable && publishedIntent === undefined && path.includes('.provider-artifact-discard.v2' + sep))
         publishedIntent = JSON.parse(f.runtime.storage.readFileSync(path, 'utf-8')) as unknown;
       return durable;
     });

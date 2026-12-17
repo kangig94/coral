@@ -131,7 +131,7 @@ describe('provider host admission state machine', () => {
     expect(retired.tombstones).toEqual([
       expect.objectContaining({
         ref: hostRef,
-        spec: expect.objectContaining({ cwd: '/canonical/workspace' }),
+        spec: expect.objectContaining({ cwd: hostSpec.cwd }),
         retirement: { status: 'retired', processAbsent: true },
         diagnostics: expect.objectContaining({
           hostLog: expect.objectContaining({ truncatedBeforeSeq: 7 }),

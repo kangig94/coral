@@ -1,5 +1,6 @@
 import { type StoragePort } from '../../infra/port-types.js';
-import { type FileLockLease, createSharedFileLockSync } from '../../infra/fs-lock.js';
+import type { FileLockLease } from '../../infra/fs-lock.js';
+import { createMintLease, transferMintLease } from './mint-lock.js';
 import { type Runtime } from '../../runtime/ports.js';
 import {
   type SuccessionWriterGeneration,
@@ -41,7 +42,6 @@ import {
 } from './observation.js';
 import { readPendingProtections, SUPERSEDED_OPENER_DRAIN_MS, recordPendingProtection } from './pending-protection.js';
 import {
-  STORE_LOCK_FILE_NAME,
   SQLITE_BUSY_ERRCODE,
   STORE_DATABASE_FILE_NAME,
   RETIREMENT_ATTEMPT_FILE_NAME,
@@ -160,7 +160,7 @@ function acquireMintStagingLease(
   const { construction, preparation, mint } = staging;
   let mintLease: FileLockLease;
   try {
-    mintLease = createSharedFileLockSync(join(construction, STORE_LOCK_FILE_NAME));
+    mintLease = createMintLease(construction);
   } catch (error: unknown) {
     let observation: ReturnType<typeof observeStorePath>;
     try {
@@ -237,8 +237,9 @@ export function mintNextEpoch(context: EpochMint): MintPublication {
       };
       if (retirement === undefined) publish();
       else withSuccessionAttemptMayAdvance(runtime, retirement.expectedGeneration, retirement.attemptId, publish);
+      const lease = transferMintLease(epochDirectory(dbDir, successor), staging.lease);
       leaseTransferred = true;
-      return { kind: 'published', lease: staging.lease };
+      return { kind: 'published', lease };
     } catch (error: unknown) {
       const code = errorCode(error);
       if (code === 'ENOTDIR' || code === 'ENOTEMPTY' || code === 'EEXIST') return { kind: 'contended' };

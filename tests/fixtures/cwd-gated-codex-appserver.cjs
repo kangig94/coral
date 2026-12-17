@@ -49,6 +49,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       const turnId = 'turn-' + message.id;
       send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
       send({ id: message.id, result: { turn: { id: turnId, status: 'inProgress' } } });
+      if (process.platform === 'win32') fs.writeFileSync(path.join(process.cwd(), 'cwd'), process.cwd());
       fs.writeFileSync(path.join(process.cwd(), 'running'), String(process.pid));
       holdUntilReleased(turnId);
       break;

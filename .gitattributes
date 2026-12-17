@@ -1,3 +1,7 @@
+# Release manifests hash the exact bundle bytes, including line endings.
+clients/bridge/** -text
+# Keep hook shebangs readable by the Vitest transform and generated modules stable.
+clients/**/*.mjs text eol=lf
 clients/bridge/coral-backend.cjs -diff linguist-generated=true
 clients/bridge/coral-claude-appserver.cjs -diff linguist-generated=true
 clients/bridge/coral-cli -diff linguist-generated=true

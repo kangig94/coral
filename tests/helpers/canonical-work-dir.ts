@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import type { CanonicalWorkDir } from '#src/runtime/canonical-work-dir.js';
 
 /**
@@ -5,5 +7,5 @@ import type { CanonicalWorkDir } from '#src/runtime/canonical-work-dir.js';
  * Boundary tests must use canonicalizeWorkDir with a real directory instead.
  */
 export function fixtureCanonicalWorkDir(path: string): CanonicalWorkDir {
-  return path as CanonicalWorkDir;
+  return resolve(path) as CanonicalWorkDir;
 }

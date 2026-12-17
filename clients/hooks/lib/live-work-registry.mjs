@@ -11,6 +11,8 @@
 //                             backstop for a SubagentStop that never fired.
 //   bg/<id>.launched          the PreToolUse launch record (written before the command runs).
 //   bg/<id>.started           the injected wrapper's runtime-start mark.
+//   bg/<id>.pslock            PowerShell owns an exclusive Windows file handle,
+//                             released by the OS even if the shell is killed.
 //   bg/<id>.lock              the wrapper holds an exclusive flock on it for its whole
 //                             lifetime and touches it periodically. Liveness = the lock
 //                             is still held (`flock -n`), with an mtime-window fallback
@@ -26,11 +28,11 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import { claudeConfigDir, isValidSessionId, STANDING_PROBE_ERRNOS } from './hook-utils.mjs';
-import { claudeProjectSlug, projectPathKey, sandboxTmpDir } from './plugin-paths.mjs';
+import { bashPath, claudeProjectSlug, projectPathKey, sandboxTmpDir } from './plugin-paths.mjs';
 
 const WORK_DIR = 'coral-work';
 const SUBAGENTS_DIR = 'subagents';
@@ -139,13 +141,18 @@ export function recordSubagentStop(projectDir, sessionId, agentId) {
 // in which case the caller leaves the command unwrapped: recording is best-effort
 // and must never block the command from running.
 export function beginBgTask(projectDir, sessionId) {
+  const task = reserveBgTask(projectDir, sessionId);
+  return task && { id: task.id, wrapper: bgWrapperPreamble(task.dir, task.id) };
+}
+
+export function reserveBgTask(projectDir, sessionId) {
   if (!isValidSessionId(sessionId)) return null;
   const id = randomBytes(8).toString('hex');
   try {
     const dir = bgPath(projectDir, sessionId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${id}.launched`), '');
-    return { id, wrapper: bgWrapperPreamble(dir, id) };
+    return { id, dir };
   } catch {
     return null;
   }
@@ -170,7 +177,7 @@ export function beginBgTask(projectDir, sessionId) {
 //   - `|| true` / `2>/dev/null` on the remaining steps keeps them non-fatal even
 //     if the invoking shell has `set -e` active.
 export function bgWrapperPreamble(bgDir, id) {
-  const dir = shSingleQuote(bgDir);
+  const dir = shSingleQuote(bashPath(bgDir));
   return [
     `__cbg=${dir}`,
     `__cid='${id}'`,
@@ -331,7 +338,7 @@ function hasLiveBg(projectDir, sessionId) {
     const parsed = parseBgMarker(name);
     if (!parsed) continue;
     const task = tasks.get(parsed.id) ?? { lock: false, exited: false, newestMs: 0 };
-    if (parsed.kind === 'lock') task.lock = true;
+    if (parsed.kind === 'lock' || parsed.kind === 'pslock') task.lock = parsed.kind;
     if (parsed.kind === 'exited') task.exited = true;
     let mtime = 0;
     try {
@@ -354,7 +361,7 @@ function hasLiveBg(projectDir, sessionId) {
       break;
     }
     const result = isBgTaskLive(dir, id, task, now);
-    if (result.uncertain) uncertain.add('probe');
+    if (result.uncertain) uncertain.add(task.lock === 'pslock' ? 'powershell' : 'probe');
     if (result.live) {
       live = true;
     } else if (now - task.newestMs > BG_CLEANUP_TTL_MS) {
@@ -373,6 +380,18 @@ function hasLiveBg(projectDir, sessionId) {
  */
 function isBgTaskLive(dir, id, task, now) {
   if (task.exited) return { live: false, uncertain: false }; // clean terminal record present
+  if (task.lock === 'pslock') {
+    // FileShare.None refuses a read while the PowerShell command is running.
+    // Never create a missing file or rely on a PID which may have been reused.
+    try {
+      closeSync(openSync(join(dir, `${id}.pslock`), 'r'));
+      return { live: false, uncertain: false };
+    } catch (error) {
+      if (error.code === 'EBUSY') return { live: true, uncertain: false };
+      if (error.code === 'ENOENT') return { live: now - task.newestMs <= BG_MTIME_WINDOW_MS, uncertain: false };
+      return { live: true, uncertain: true };
+    }
+  }
   if (task.lock) {
     const probe = lockHeld(join(dir, `${id}.lock`));
     if (probe === 'held') return { live: true, uncertain: false }; // flock still held ⇒ process alive
@@ -415,6 +434,9 @@ function bgUncertainNotice(dir, reasons) {
         'attempt did not answer), so its liveness fell back to a heartbeat timestamp instead',
     );
   }
+  if (reasons.has('powershell')) {
+    parts.push('a PowerShell background lock could not be checked. Coral is treating the task as live until the next check');
+  }
   return (
     `Coral live-work registry: under ${dir}, ${parts.join('; and ')}. If this keeps happening across sessions, ` +
     `it will not resolve on its own.`
@@ -422,7 +444,7 @@ function bgUncertainNotice(dir, reasons) {
 }
 
 function parseBgMarker(name) {
-  for (const kind of ['launched', 'started', 'lock']) {
+  for (const kind of ['launched', 'started', 'lock', 'pslock']) {
     const suffix = `.${kind}`;
     if (name.endsWith(suffix)) return { id: name.slice(0, -suffix.length), kind };
   }
@@ -484,7 +506,7 @@ function lockHeld(lockPath) {
 }
 
 function pruneBgTask(dir, id) {
-  for (const suffix of ['.launched', '.started', '.lock']) {
+  for (const suffix of ['.launched', '.started', '.lock', '.pslock']) {
     try {
       unlinkSync(join(dir, `${id}${suffix}`));
     } catch {}

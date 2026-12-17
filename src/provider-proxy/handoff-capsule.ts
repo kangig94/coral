@@ -1,6 +1,6 @@
 import { MAX_PROCESS_INCARNATION_LENGTH, type ProcessIncarnation } from '../infra/node-process.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { isAbsolute, normalize } from 'node:path';
+import { dirname, isAbsolute, normalize, posix } from 'node:path';
 
 import { z } from 'zod';
 
@@ -260,6 +260,12 @@ export const handoffCapsuleV1Schema = z
   .strict();
 
 const nonNegativeSafeIntegerSchema = z.number().int().nonnegative().safe();
+// V2 shipped exclusively with POSIX socket addresses, including when inspected on Windows.
+const legacyEndpoint = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((value) => posix.isAbsolute(value) && posix.normalize(value) === value);
 
 function durableProcessIncarnation() {
   return z.string().min(1).max(MAX_PROCESS_INCARNATION_LENGTH) as unknown as z.ZodType<ProcessIncarnation>;
@@ -273,6 +279,9 @@ export const handoffCapsuleV2Schema = handoffCapsuleV1Schema
   .omit({ version: true })
   .extend({
     version: z.literal(2),
+    guardianControlEndpoint: legacyEndpoint,
+    reaperControlEndpoint: legacyEndpoint,
+    proxyEndpoint: legacyEndpoint,
     guardianPid: nonNegativeSafeIntegerSchema,
     guardianProcessStartedAtSeconds: nonNegativeSafeIntegerSchema,
     proxyPid: nonNegativeSafeIntegerSchema,
@@ -473,7 +482,15 @@ const PRIVATE_HANDOFF_CAPSULE_MODE = 0o600;
 
 type HandoffCapsuleFileStorage = Pick<
   StoragePort,
-  'closeSync' | 'fstatSync' | 'lstatSync' | 'openSync' | 'readSync' | 'statSync' | 'writeAtomicDurableSync'
+  | 'closeSync'
+  | 'fstatSync'
+  | 'lstatSync'
+  | 'openSync'
+  | 'readSync'
+  | 'statSync'
+  | 'writeAtomicDurableSync'
+  | 'hasPrivateFileAccessSync'
+  | 'setPrivateModeSync'
 >;
 
 export type HandoffCapsuleFileEnvironment = Readonly<{
@@ -504,9 +521,9 @@ function assertPrivateHandoffCapsuleFile(path: string, env: HandoffCapsuleFileEn
   const stat = env.storage.statSync(path, { bigint: true });
   if (
     !stat.isFile() ||
-    stat.uid === undefined ||
-    stat.uid !== BigInt(env.uid) ||
-    (stat.mode & PERMISSION_BITS_MASK) !== BigInt(PRIVATE_HANDOFF_CAPSULE_MODE)
+    (env.storage.hasPrivateFileAccessSync
+      ? !env.storage.hasPrivateFileAccessSync(path)
+      : stat.uid !== BigInt(env.uid) || (stat.mode & PERMISSION_BITS_MASK) !== BigInt(PRIVATE_HANDOFF_CAPSULE_MODE))
   ) {
     throw new HandoffCapsuleError(
       'handoff_capsule_not_private',
@@ -535,6 +552,7 @@ export function writeHandoffCapsuleFile(
       `Handoff capsule exceeded ${MAX_HANDOFF_CAPSULE_BYTES} bytes (encoded ${encodedBytes}).`,
     );
   }
+  env.storage.setPrivateModeSync?.(dirname(path), 0o700);
   const durable = env.storage.writeAtomicDurableSync(path, encoded, {
     encoding: 'utf-8',
     mode: PRIVATE_HANDOFF_CAPSULE_MODE,

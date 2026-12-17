@@ -24,6 +24,8 @@ import { newRawDatabase } from '#tests/helpers/test-db.js';
 import { createDeferred } from '#tools/testing/deferred.js';
 import { SimulationRuntime } from '#tools/simulation/runtime.js';
 
+const PROJECT_ROOT = fixtureCanonicalWorkDir('/project');
+
 const jobId = '10000000-0000-4000-8000-000000000001';
 
 describe('jobs abort command', () => {
@@ -43,13 +45,13 @@ describe('jobs abort command', () => {
       });
       const registry = new AbortRegistry();
       const coordinator = new LaunchCoordinator({ runtime });
-      const sessions = new ConversationManager('/project', runtime, (cb) => store.commit(cb), db);
+      const sessions = new ConversationManager(PROJECT_ROOT, runtime, (cb) => store.commit(cb), db);
       const session = sessions.prepare({
         jobId: jobId,
         binding: TEST_CODEX_BINDING,
         name: 'test',
-        cwd: fixtureCanonicalWorkDir('/project'),
-        projectRoot: '/project',
+        cwd: PROJECT_ROOT,
+        projectRoot: PROJECT_ROOT,
         backendNamespace: 'test',
       });
       let queued = true;
@@ -120,7 +122,7 @@ describe('jobs abort command', () => {
           action: 'exec',
           jobId: session.jobId,
           prompt: 'run',
-          cwd: fixtureCanonicalWorkDir('/project'),
+          cwd: PROJECT_ROOT,
           bypassPermissions: false,
           coralEnv: {},
         },

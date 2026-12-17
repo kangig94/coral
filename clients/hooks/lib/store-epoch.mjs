@@ -1,7 +1,7 @@
 // Generated from src/store/epoch/hook-source.ts by scripts/build-server.mjs. Do not edit directly.
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from 'node:path';
 
 const EPOCH_DIRECTORY_PATTERN = /^epoch-([1-9]\d*)$/;
 const MAX_STORE_EPOCH_METADATA_BYTES = 65536;
@@ -157,15 +157,16 @@ function storeEpochForDbPath(dbPath) {
   return epoch === null ? null : { epoch, storeRoot: dirname(directory), path: resolvedPath };
 }
 
-function acquireSharedStoreEpochLock(dbDir, epoch, sqliteWaitDeadlineMs) {
-  const lock = new DatabaseSync(join(dbDir, 'epoch-' + epoch, '.lock'), {
+function acquireSharedLock(path, sqliteWaitDeadlineMs, immediate = false) {
+  const wait = () => immediate ? 0 : remainingSqliteWaitMs(sqliteWaitDeadlineMs);
+  const lock = new DatabaseSync(toNamespacedPath(path), {
     readOnly: true,
-    timeout: remainingSqliteWaitMs(sqliteWaitDeadlineMs),
+    timeout: wait(),
   });
   try {
     lock.exec(
       'PRAGMA busy_timeout = ' +
-        remainingSqliteWaitMs(sqliteWaitDeadlineMs) +
+        wait() +
         '; BEGIN; SELECT count(*) FROM sqlite_schema',
     );
   } catch (error) {
@@ -182,6 +183,38 @@ function acquireSharedStoreEpochLock(dbDir, epoch, sqliteWaitDeadlineMs) {
   };
 }
 
+// Mirror acquireEpochReader('observe') without creating a guard in older stores.
+function acquireSharedStoreEpochLock(root, epoch, deadline) {
+  const path = join(root.path, 'epoch-' + epoch, '.lock');
+  if (process.platform !== 'win32') return acquireSharedLock(path, deadline);
+  const guard = join(root.path, '.coral-epoch-publication.lock');
+  function enter(immediate) {
+    let entry;
+    try {
+      entry = lstatSync(guard, { bigint: true });
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return;
+      throw error;
+    }
+    if (!entry.isFile() || entry.nlink !== 1n || entry.dev !== root.device) throw new Error('Invalid epoch guard.');
+    return acquireSharedLock(guard, deadline, immediate);
+  }
+  const leave = enter(false);
+  let release;
+  try {
+    try {
+      release = acquireSharedLock(path, deadline);
+      if (!leave) enter(true)?.();
+      return release;
+    } finally {
+      leave?.();
+    }
+  } catch (error) {
+    release?.();
+    throw error;
+  }
+}
+
 export function openLockedReadOnlyStoreDatabase(dbPath, sqliteWaitDeadlineMs) {
   const resolved = storeEpochForDbPath(dbPath);
   if (resolved === null) {
@@ -191,10 +224,10 @@ export function openLockedReadOnlyStoreDatabase(dbPath, sqliteWaitDeadlineMs) {
   if (!isPublishedEpoch(root, 'epoch-' + resolved.epoch)) {
     throw new Error('Resolved store database is outside the proven canonical epoch layout.');
   }
-  const releaseLock = acquireSharedStoreEpochLock(resolved.storeRoot, resolved.epoch, sqliteWaitDeadlineMs);
+  const releaseLock = acquireSharedStoreEpochLock(root, resolved.epoch, sqliteWaitDeadlineMs);
   let db;
   try {
-    db = new DatabaseSync(resolved.path, {
+    db = new DatabaseSync(toNamespacedPath(resolved.path), {
       readOnly: true,
       timeout: remainingSqliteWaitMs(sqliteWaitDeadlineMs),
     });

@@ -1,3 +1,4 @@
+import { SYNC_OPEN_FLAGS } from './sync-open-flags.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -15,7 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, toNamespacedPath } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
@@ -113,6 +114,12 @@ function malformedSqliteLockError(error: unknown): boolean {
   );
 }
 
+// The encoded launch admission can exceed MAX_PATH. SQLite needs the Windows
+// extended path explicitly even when node:fs already sees the same lock file.
+function openLockDatabase(path: string, readOnly: boolean, timeout: number): DatabaseSync {
+  return new DatabaseSync(toNamespacedPath(path), { readOnly, timeout });
+}
+
 function withFileLockRepairSync<T>(path: string, open: () => T, timeoutMs: number): T {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
@@ -122,7 +129,7 @@ function withFileLockRepairSync<T>(path: string, open: () => T, timeoutMs: numbe
       if (!malformedSqliteLockError(error)) throw error;
       const repair = repairMalformedFileLockSync(path);
       if (repair.kind === 'moved-aside') {
-        new DatabaseSync(path).close();
+        openLockDatabase(path, false, 0).close();
         continue;
       }
       if (performance.now() >= deadline)
@@ -136,7 +143,7 @@ function openSharedFileLockSync(path: string, readOnly: boolean, busyTimeoutMs: 
   return withFileLockRepairSync(
     path,
     () => {
-      const db = new DatabaseSync(path, { readOnly, timeout: busyTimeoutMs });
+      const db = openLockDatabase(path, readOnly, busyTimeoutMs);
       try {
         db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}; BEGIN; SELECT count(*) FROM sqlite_schema`);
         return sqliteLockLease(db);
@@ -154,6 +161,15 @@ export function createSharedFileLockSync(path: string, busyTimeoutMs = 5_000): F
   return openSharedFileLockSync(path, false, busyTimeoutMs);
 }
 
+/** Initialize a SQLite lock file without recreating a parent that may have moved. */
+export function ensureFileLockInExistingDirectory(path: string): void {
+  try {
+    writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (!isAlreadyExistsError(error)) throw error;
+  }
+}
+
 export function acquireSharedFileLockSync(path: string, busyTimeoutMs = 5_000): FileLockLease {
   return openSharedFileLockSync(path, true, busyTimeoutMs);
 }
@@ -162,7 +178,7 @@ export function acquireSharedFileLockSync(path: string, busyTimeoutMs = 5_000): 
 export function acquireSharedFileLockNoRepairSync(path: string, busyTimeoutMs = 0): FileLockLease {
   const entry = lstatSync(path);
   if (!entry.isFile() || entry.isSymbolicLink() || entry.nlink !== 1) throw new Error('Source lock is malformed.');
-  const db = new DatabaseSync(path, { readOnly: true, timeout: busyTimeoutMs });
+  const db = openLockDatabase(path, true, busyTimeoutMs);
   try {
     db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}; BEGIN; SELECT count(*) FROM sqlite_schema`);
     return sqliteLockLease(db);
@@ -183,7 +199,7 @@ export function attemptExclusiveFileLockSync(path: string, busyTimeoutMs = 0): E
 
   let db: DatabaseSync;
   try {
-    db = new DatabaseSync(path, { timeout: busyTimeoutMs });
+    db = openLockDatabase(path, false, busyTimeoutMs);
   } catch (cause: unknown) {
     return { kind: 'unobservable', cause };
   }
@@ -394,6 +410,7 @@ function createStorageActuator(storage: StoragePort, prove: () => void): Storage
     },
     setMode(path, mode) {
       prove();
+      if (storage.setPrivateModeSync) return storage.setPrivateModeSync(path, mode);
       storage.chmodSync(path, mode);
     },
   };
@@ -1036,7 +1053,7 @@ function tryPublishDiagnosticDirectoryLock(lockDir: string, deps: DirectoryLockD
   try {
     writeLockOwnerMarker(prepared, ownerToken, markerContent, deps.storage);
     for (const path of [lockOwnerMarkerPath(prepared, ownerToken), prepared]) {
-      const fd = openSync(path, 'r');
+      const fd = openSync(path, SYNC_OPEN_FLAGS);
       try {
         fsyncSync(fd);
       } finally {

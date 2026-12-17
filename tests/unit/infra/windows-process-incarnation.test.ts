@@ -1,47 +1,105 @@
-// The Windows probe is defensive — win32 is not a supported host — but it is the only coverage this function
-// has. The subprocess is mocked, so this test is platform-independent and never invokes wmic.
-//
-// There is deliberately no "returns null when the probe times out" test here. The probe's `catch` is bare, so
-// such a test passes whether or not the timeout option is present and proves nothing about the bound. The
-// options assertion below is what fails if the timeout is ever dropped.
+import { execFile, execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { describe, expect, it, vi } from 'vitest';
+import {
+  incarnationMayAuthorizeSignal,
+  probeProcessIncarnation,
+  probeProcessIncarnationAsync,
+  processIncarnationProbeRegistrySize,
+} from '#src/infra/node-process.js';
 
-vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
+vi.mock('node:child_process', () => ({ execFile: vi.fn(), execFileSync: vi.fn() }));
 
-import { execFileSync } from 'node:child_process';
-
-import { probeProcessIncarnation } from '#src/infra/node-process.js';
-
-const mockedExec = vi.mocked(execFileSync);
-
-// Independent literal rather than the imported constant, so a changed bound cannot pass silently. Subset
-// match so unrelated exec options stay free to change.
-const BOUNDED = expect.objectContaining({ timeout: 2_000 });
+const sync = vi.mocked(execFileSync);
+const asyncExec = vi.mocked(execFile);
+const root = 'D:\\Windows Root';
+const executable = root + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+const pid = process.pid === 4321 ? 4322 : 4321;
+const args = [
+  '-NoLogo',
+  '-NoProfile',
+  '-NonInteractive',
+  '-Command',
+  `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
+];
 
 describe('windows process incarnation', () => {
-  it('derives a token from wmic output, and bounds the probe', () => {
-    mockedExec.mockReturnValue('CreationDate=20250817123456.000000+540');
-
-    expect(probeProcessIncarnation(4321, 'win32')).toBe('win32:20250817123456.000000+540');
-    expect(mockedExec).toHaveBeenCalledWith(
-      'wmic',
-      ['process', 'where', 'ProcessId=4321', 'get', 'CreationDate', '/value'],
-      BOUNDED,
-    );
+  beforeEach(() => {
+    vi.stubEnv('SystemRoot', root);
   });
 
-  it('is null rather than a partial token when wmic answers nothing it can parse', () => {
-    // Tokens are compared only by equality, so a token assembled from a creation date wmic did not supply
-    // would equal every other token assembled the same way — one identity shared by unrelated processes.
-    mockedExec.mockReturnValue('CreationDate=');
-    expect(probeProcessIncarnation(4321, 'win32')).toBeNull();
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetAllMocks();
+  });
 
-    // And the probe answers rather than throws, because `null` is the value a caller branches on when it
-    // could not observe an identity.
-    mockedExec.mockImplementation((() => {
-      throw new Error('wmic is not on PATH');
-    }) as unknown as typeof execFileSync);
-    expect(probeProcessIncarnation(4321, 'win32')).toBeNull();
+  it('bounds the probe and preserves low FILETIME bits across PID reuse', () => {
+    sync.mockReturnValueOnce('134419406074166803\r\n').mockReturnValueOnce('134419406074166804\r\n');
+    expect(probeProcessIncarnation(pid, 'win32')).toBe('win32:134419406074166803');
+    expect(probeProcessIncarnation(pid, 'win32')).toBe('win32:134419406074166804');
+    expect(sync).toHaveBeenCalledWith(executable, args, expect.objectContaining({ timeout: 2_000, windowsHide: true }));
+    expect(incarnationMayAuthorizeSignal('win32')).toBe(false);
+  });
+
+  it('rejects partial, malformed or ambiguous output and failed probes', () => {
+    for (const raw of ['', '0', '13441940607416680', '1344194060741668030', '134419406074166803\n1', 'Access denied']) {
+      sync.mockReturnValueOnce(raw);
+      expect(probeProcessIncarnation(pid, 'win32')).toBeNull();
+    }
+    sync.mockImplementationOnce(() => {
+      throw new Error('probe unavailable');
+    });
+    expect(probeProcessIncarnation(pid, 'win32')).toBeNull();
+  });
+
+  it('never resolves a probe from PATH or interpolates an invalid PID', async () => {
+    for (const badPid of [-1, 0, 0.5, NaN, Infinity, 2 ** 31]) {
+      expect(probeProcessIncarnation(badPid, 'win32')).toBeNull();
+    }
+    for (const badRoot of [undefined, '', 'relative']) {
+      vi.stubEnv('SystemRoot', badRoot);
+      expect(probeProcessIncarnation(pid, 'win32')).toBeNull();
+      expect(await probeProcessIncarnationAsync(pid, vi.fn(), 'win32')).toBeNull();
+    }
+    expect(sync).not.toHaveBeenCalled();
+    expect(asyncExec).not.toHaveBeenCalled();
+  });
+
+  it('uses the same command and token asynchronously and tracks the child until close', async () => {
+    const child = new EventEmitter();
+    type Callback = (error: Error | null, stdout: string, stderr: string) => void;
+    asyncExec.mockImplementationOnce(((_file: string, _args: string[], _options: unknown, done: Callback) => {
+      queueMicrotask(() => done(null, '134419406074166803\r\n', ''));
+      return child;
+    }) as unknown as typeof execFile);
+    const terminate = vi.fn();
+    try {
+      expect(await probeProcessIncarnationAsync(pid, terminate, 'win32')).toBe('win32:134419406074166803');
+      expect(asyncExec).toHaveBeenCalledWith(
+        executable,
+        args,
+        expect.objectContaining({ windowsHide: true }),
+        expect.any(Function),
+      );
+      expect(processIncarnationProbeRegistrySize()).toBe(1);
+      expect(await probeProcessIncarnationAsync(pid, terminate, 'win32')).toBeNull();
+      expect(asyncExec).toHaveBeenCalledOnce();
+    } finally {
+      child.emit('close');
+    }
+    expect(processIncarnationProbeRegistrySize()).toBe(0);
+    expect(terminate).not.toHaveBeenCalled();
+  });
+
+  it('retries an unavailable self observation and shares only a successful token', async () => {
+    sync.mockReturnValueOnce('').mockReturnValueOnce('134419406074166803');
+    expect(probeProcessIncarnation(process.pid, 'win32')).toBeNull();
+    expect(probeProcessIncarnation(process.pid, 'win32')).toBe('win32:134419406074166803');
+    expect(probeProcessIncarnation(process.pid, 'win32')).toBe('win32:134419406074166803');
+    expect(await probeProcessIncarnationAsync(process.pid, vi.fn(), 'win32')).toBe('win32:134419406074166803');
+    expect(sync).toHaveBeenCalledWith(executable, expect.any(Array), expect.objectContaining({ timeout: 5_000 }));
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(asyncExec).not.toHaveBeenCalled();
   });
 });

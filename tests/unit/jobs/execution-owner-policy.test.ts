@@ -9,6 +9,7 @@ import {
   EXECUTION_JOB_ID as jobId,
   OTHER_EXECUTION_JOB_ID as otherJobId,
   executionHarness,
+  EXECUTION_PROJECT_ROOT,
   openedJob,
   requestedExecution,
 } from '#tests/helpers/job-executions.js';
@@ -48,7 +49,7 @@ function seedDiscussion(h: ReturnType<typeof harness>) {
   h.append({
     type: 'discuss.session.created',
     stream: { kind: 'discuss', id: discussionId },
-    project: '/workspace',
+    project: EXECUTION_PROJECT_ROOT,
     body: {
       sourceSeq: 1,
       input: {
@@ -198,7 +199,7 @@ describe('execution continuation owner policy', () => {
       {
         type: 'job.opened',
         stream: { kind: 'job', id: jobId },
-        body: { jobKind: 'kb', owner, projectRoot: '/workspace', createdAt: '2026-10-22T00:00:00.000Z' },
+        body: { jobKind: 'kb', owner, projectRoot: EXECUTION_PROJECT_ROOT, createdAt: '2026-10-22T00:00:00.000Z' },
       },
       requestedExecution(1, { input: { operation: 'kb.reindex', request: {} } }),
     );

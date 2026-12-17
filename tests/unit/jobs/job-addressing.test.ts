@@ -2,7 +2,7 @@ import { currentCoralStoreFormat } from '#src/store-format.js';
 import { progressVisitFromDetails } from '#tests/helpers/wait-progress.js';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { VirtualTime, flushMicrotasks } from '#tools/simulation/core/virtual-time.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { backendLog } from '#src/infra/backend-log.js';
@@ -37,7 +37,7 @@ function detail(jobId: string, phase: 'running' | 'completed', seq = 12): JobDet
     sessionId: null,
     provider: 'claude',
     projectRoot: '/workspace/project',
-    workDir: canonicalWorkDirWireSchema.parse('/workspace/project'),
+    workDir: canonicalWorkDirWireSchema.parse(resolve('/workspace/project')),
     backendNamespace: 'test-namespace',
     jobKind: 'provider' as const,
     phase,

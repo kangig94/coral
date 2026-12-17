@@ -109,7 +109,9 @@ export function compareSnapshot(path, snapshot) {
 export function fsyncParent(path, { missingParentIsSynced = false } = {}) {
   let fd;
   try {
-    fd = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
+    // Match src/infra/sync-open-flags.ts. FlushFileBuffers needs write access.
+    const access = process.platform === 'win32' ? constants.O_RDWR : constants.O_RDONLY;
+    fd = openSync(dirname(path), access | constants.O_DIRECTORY);
     fsyncSync(fd);
     return { state: 'synced', reasons: [] };
   } catch (error) {

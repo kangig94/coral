@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { readDiscoveryRecordDisposition } from '../../infra/backend-discovery.js';
-import { tryAcquireExclusiveFileLockSync, type FileLockLease } from '../../infra/fs-lock.js';
+import type { FileLockLease } from '../../infra/fs-lock.js';
+import { tryAcquireWriterRecoveryLock } from '../../store/epoch/directory-lock.js';
 import {
   parseUpgradeIntentSnapshot,
   readCompletedSuccessionReceipts,
@@ -82,7 +83,7 @@ export function recoverDamagedStartupWriter(runtime: Runtime): void {
         ...knownProtectedEpochAddresses(runtime, store.storeRoot).map((address) => address.protectedPath),
       );
       for (const directory of epochDirectories) {
-        const lock = tryAcquireExclusiveFileLockSync(join(directory, '.lock'));
+        const lock = tryAcquireWriterRecoveryLock(join(directory, '.lock'));
         if (lock === null) throw new Error(`Writer recovery awaits an unheld epoch: ${directory}.`);
         leases.push(lock);
       }

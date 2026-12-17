@@ -42,7 +42,7 @@ afterAll(() => {
 });
 
 describe('handoff-routing/status', () => {
-  it('refuses publication while generation maintenance is held', async () => {
+  function isolatedStore() {
     const baseDir = mkdtempSync(join(tmpdir(), 'coral-handoff-routing-maintenance-'));
     temporaryDirectories.push(baseDir);
     const isolatedRuntime = createRealRuntime('prod', { baseDir });
@@ -50,6 +50,23 @@ describe('handoff-routing/status', () => {
       isolatedRuntime.paths.coral.coordinator.runDir,
       `handoff-routing.${HANDOFF_ROUTING_STATUS_GENERATION}.db`,
     );
+    return { isolatedRuntime, path };
+  }
+
+  it('refuses publication when the writer process identity cannot be observed', async () => {
+    const { isolatedRuntime, path } = isolatedStore();
+    const runtime = {
+      ...isolatedRuntime,
+      process: { ...isolatedRuntime.process, readProcessIncarnation: () => null },
+    };
+    await expect(
+      publishGenerationCoordinatedHandoffRoutingTransitions(runtime, path, [selection('unobservable-writer', 1)]),
+    ).resolves.toEqual({ kind: 'not-published', cause: 'coordination-unavailable' });
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it('refuses publication while generation maintenance is held', async () => {
+    const { isolatedRuntime, path } = isolatedStore();
     const maintenance = await acquireGenerationMaintenanceLease(isolatedRuntime);
     try {
       await expect(

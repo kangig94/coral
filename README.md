@@ -8,7 +8,7 @@ Coral is a CLI-first plugin backed by a persistent local coordinator for orchest
 
 ## Install
 
-**Requirements:** Linux or macOS, and Node.js 26. Older Node releases from 24 up are likely to work but are not tested. Windows is not supported.
+**Requirements:** Linux or macOS, and Node.js 26. Older Node releases from 24 up are likely to work but are not tested. [Native Windows PowerShell support](docs/build-system.md#windows-powershell) is experimental and available from a source build.
 
 ```bash
 # Claude Code:

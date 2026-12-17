@@ -50,6 +50,9 @@ async function waitForSentinelRetirement(runtime: Runtime, attempt: SuccessionAt
 async function reapSentinelAttempt(runtime: Runtime, attempt: SuccessionAttempt): Promise<ObservedAbsent> {
   await waitForSentinelRetirement(runtime, attempt);
   const { pid, incarnation } = attempt.childIdentity;
+  // A definitive absence needs no PowerShell process startup during the
+  // bounded writer reclaim window. Still check identity if the PID exists.
+  if (process.platform === 'win32' && observeProcessLiveness(pid) === 'absent') return { kind: 'observed-absent' };
   const observed = probeProcessIncarnation(pid);
   if (observeProcessLiveness(pid) === 'absent' || (observed !== null && observed !== incarnation)) {
     return { kind: 'observed-absent' };

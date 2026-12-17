@@ -1,9 +1,8 @@
 name: CI
 
-# Pull-request gate: the source compiles (tsc + esbuild bundle) and the test
-# suite passes, on both supported Node majors. Feature PRs carry source only —
-# they do NOT bump the version or rebuild bridge/ (the Release workflow does
-# that at release time), so there is no bridge hash check here.
+# Pull-request gate: build on Linux and Windows, run the full suite on Linux.
+# The Release workflow bumps the version and rebuilds bridge/ at release time.
+# Feature PRs carry source only, so there is no bridge hash check here.
 #
 # Every job carries `timeout-minutes`. Without it a job inherits the 360-minute
 # GitHub default, so a test that spins instead of failing burns six runner-hours
@@ -22,6 +21,109 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
+  windows-build:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: windows-latest
+    # Keep each real-process scenario serial on its own runner. A backend
+    # failure must not hide independent provider and hook test results.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [backend, providers, transfer, hooks]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - if: matrix.suite == 'backend'
+        run: npm run typecheck:tests
+      - id: windows-build
+        run: npm run build
+      - if: matrix.suite == 'backend'
+        run: npm run verify:store-reset-build
+      - if: matrix.suite == 'backend'
+        run: node scripts/check-windows-backend.mjs
+      - if: matrix.suite == 'backend'
+        run: node scripts/check-windows-backend.mjs --supervisor-loss
+      - if: matrix.suite == 'backend'
+        run: node scripts/check-windows-backend.mjs --relay-loss
+      - if: matrix.suite == 'backend'
+        run: npm run test:capacity
+      - if: matrix.suite == 'backend'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
+      - if: matrix.suite == 'backend'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/windows-succession.test.ts
+      - if: matrix.suite == 'providers'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/provider-proxy/windows-job.test.ts tests/integration/provider-proxy/windows-wrapper.test.ts
+      - if: matrix.suite == 'providers' && !cancelled() && steps.windows-build.outcome == 'success'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-placement.test.ts
+      - if: matrix.suite == 'transfer'
+        run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts
+      - name: Check plugin hooks on Windows
+        if: matrix.suite == 'hooks'
+        run: npm exec -- vitest run --config vitest/default.ts tests/unit/hooks/ --maxWorkers=4
+      - name: Check test runner, native paths and simulated jobs on Windows
+        if: matrix.suite == 'hooks'
+        run: >-
+          npm exec -- vitest run --config vitest/default.ts
+          tests/unit/vitest/test-runner.test.ts
+          tests/unit/infra/windows-shell.test.ts
+          tests/unit/infra/process-containment.test.ts
+          tests/unit/providers/execution-plan.test.ts
+          tests/unit/providers/claude/cli-detection.test.ts
+          tests/unit/providers/claude/appserver/server.test.ts
+          tests/unit/providers/claude/appserver/print-control-protocol.test.ts
+          tests/unit/providers/claude/appserver/print-controller.test.ts
+          tests/unit/provider-proxy/bootstrap-capsule.test.ts
+          tests/unit/provider-proxy/handoff-capsule.test.ts
+          tests/unit/support/memory-storage.test.ts
+          tests/unit/runtime/durable-storage.test.ts
+          tests/unit/runtime/runtime.test.ts
+          tests/unit/runtime/supervisor-loss.test.ts
+          tests/unit/runtime/succession-attempt.test.ts
+          tests/unit/jobs/terminal/artifact.test.ts
+          tests/unit/infra/fs-lock.test.ts
+          tests/unit/infra/child-env.test.ts
+          tests/unit/infra/coordinator-launch.test.ts
+          tests/unit/coordinator/discovery.test.ts
+          tests/unit/coordinator/succession/attempt-child.test.ts
+          tests/unit/coordinator/succession/attempt-reaping.test.ts
+          tests/unit/coordinator/succession/commit-clock.test.ts
+          tests/unit/coordinator/succession/deadline-settlement.test.ts
+          tests/unit/store/active-store-selection.test.ts
+          tests/unit/infra/windows-process-incarnation.test.ts
+          tests/unit/infra/inherited-startup.test.ts
+          tests/unit/infra/supervisor-relaunch.test.ts
+          tests/unit/infra/precommit-recovery.test.ts
+          tests/unit/infra/upgrade-intent.test.ts
+          tests/unit/store/epoch-publication.test.ts
+          tests/unit/store/epoch-directory-lock.test.ts
+          tests/unit/store/epoch-lock-release-barrier.test.ts
+          tests/unit/store/superseded-epoch-protection.test.ts
+          tests/unit/store/post-ready-sweep.test.ts
+          tests/unit/store/protected-residue-lineage.test.ts
+          tests/unit/coordinator/live/admission.test.ts
+          tests/unit/coordinator/live/provider-hosts/
+          tests/unit/coordinator/live/durable-transport-observer.test.ts
+          tests/unit/coordinator/services/recovery/custody-reconciliation.test.ts
+          tests/unit/transport/canonical-work-dir.test.ts
+          tests/unit/transport/ipc/ensure.test.ts
+          tests/unit/transport/ipc/draining-recovery.test.ts
+          tests/unit/coordinator/live/durable-transport.test.ts
+          tests/unit/jobs/shell/launch-quiesce.test.ts
+          tests/unit/provider-proxy/guardian-outbound-schema.test.ts
+          tests/unit/provider-proxy/guardian-construction-leaf.test.ts
+          tests/unit/provider-proxy/role-spawn.test.ts
+          tests/unit/provider-proxy/proxy.test.ts
+          tests/unit/cli/format/jobs-send.test.ts
+          tests/invariants/no-carrier-observation-in-action-paths.test.ts
+
   build-and-test:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest

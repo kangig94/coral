@@ -15,6 +15,24 @@ TypeScript compilation plus esbuild bundling for the current Coral runtime, with
 | `npm run dev`                                                    | TypeScript watch mode                                                                                                                          |
 | `npm test`                                                       | Run the test suite                                                                                                                             |
 
+### Windows PowerShell
+
+Native Windows support is experimental. From a source checkout, use Node.js 26 and PowerShell to build and check the local CLI. The backend check uses an isolated home and shuts down its test processes.
+
+```powershell
+npm ci
+npm run typecheck:tests
+npm run build
+npm run verify:store-reset-build
+node scripts/check-windows-backend.mjs
+```
+
+To try a real job with an authenticated Codex CLI, run `.\clients\build\coral-cli.cmd codex -i hi`. Use the returned ID in `.\clients\build\coral-cli.cmd jobs wait <job-id> --embed`. This uses your Codex account. The source build includes the PTY dependency for Claude TUI through `npm ci`. Installed plugins need [`@lydell/node-pty`](./configuration.md#runtime-dependencies) installed separately for TUI mode.
+
+The build runs the repository's TypeScript compiler and npm's package verifier through Node so that child processes do not need to launch Windows command shims. Git preserves the exact bytes of `clients/bridge/` even with `core.autocrlf=true`, since the release manifest hashes those bytes.
+
+[Windows CI](../.github/workflows/ci.yml) covers the build, package integrity, backend recovery, named pipes, coordinator succession, provider host transfer, plugin hooks and selected unit tests. The full `npm test` run still has Windows failures. Linux CI runs the full suite. See the [Windows validation notes](./todo/windows-native-support.ko.md) for tested hosts, remaining scenarios and the Codex sandbox issue with Microsoft Store PowerShell.
+
 ## Build Flavors
 
 `scripts/build-server.mjs` accepts `--flavor prod|dev` and `--release`. `npm run build` passes `--flavor prod`, `npm run build:dev` passes `--flavor dev`, and `npm run build:release` passes `--flavor prod --release`. Omitting `--flavor` defaults to `prod`. Flavor is selected explicitly by the build command, not inferred from `NODE_ENV`.
@@ -164,9 +182,9 @@ npm test
 
 That command runs `tests/unit/**` plus `tests/invariants/**`, and — only when `CI` is unset — the repo typecheck. Under CI the workflow runs `npm run typecheck:tests` as its own step, so the tree is typechecked once per gate and a type error fails under that step's name. Those suites cover CLI routing, client helpers, backend handlers, providers, workflow execution, KB behavior, discuss behavior, and shared contracts. The simulation test suite and its npm shortcut were removed during test pruning; the shared simulation runtime remains used by unit and integration tests.
 
-Each of the two vitest runs `npm test` makes writes its JSON report to `reports/vitest-default.json` and `reports/vitest-simulation.json` (git-ignored), and `npm test` prints the ten slowest cases and files from them, each case as `<duration>/<budget>`. CI uploads the directory as the `vitest-reports-node-<version>` artifact, kept for 7 days, on failed runs as well as green ones.
+The runner starts the installed Vitest and TypeScript CLIs with the current Node executable. It passes arguments directly, including the absolute report path, so spaces in the checkout path are preserved. Vitest writes `reports/vitest-default.json` (git-ignored). The runner prints the ten slowest cases and files, each case as `<duration>/<budget>`. Linux CI uploads the directory as the `vitest-reports-node-<version>` artifact, kept for 7 days, on failed runs as well as green ones.
 
-The gate is on headroom rather than on any one limit: **a case must finish within its own budget divided by 1.5**, so a case fails the run even when it passed if it came within that margin — a case at 11 s of a 15 s budget is a timeout on the next slower machine. Set `CORAL_HEADROOM_RATIO` to change the ratio (a finite number of at least 1; anything else fails the run rather than falling back). Each case reports the budget it ran under through `vitest/setup.ts`, so a declared `it(..., 45_000)` is judged at 45 s and everything else at its config's default — 15 s for the unit and invariant tiers, and vitest's own 5 s for the simulation tier, which sets none. A case that reports no budget at all fails the gate too: it was measured against nothing, and that is not the same as having passed.
+**A case must finish within its own budget divided by 1.5.** For example, an 11 s case with a 15 s budget fails the gate even if its assertions passed. Set `CORAL_HEADROOM_RATIO` to change the ratio. The runner rejects values below 1 and non-finite values. Each case reports its budget through `vitest/setup.ts`. A declared `it(..., 45_000)` has a 45 s budget and the unit and invariant tiers default to 15 s. The gate also fails when a measured case has no reported budget.
 
 It does **not** run `tests/integration/**`, which owns the multi-process suites — cross-version handoff, cold and warm start, and IPC carriage. Those need their own command:
 

@@ -7,7 +7,7 @@ import { currentLaunchStatus } from '../infra/launch-status.js';
 import { observeProcessLiveness, probeProcessIncarnation } from '../infra/node-process.js';
 import { supervisorLockPath } from '../infra/path/index.js';
 import { type SentinelTiming } from '../infra/sentinel-timing.js';
-import { type RunningChild, terminationCommitted } from './child-process.js';
+import { type RunningChild, signalOwnedChild, terminationCommitted } from './child-process.js';
 import { childIsUninterruptible } from './child-state.js';
 import { replacementServing } from './health.js';
 import { removeExitedChildDiscovery } from './incumbent.js';
@@ -108,7 +108,9 @@ function monitorChildHeartbeat(input: {
         probeProcessIncarnation(identity.pid) === identity.incarnation
       ) {
         try {
-          if (child.kill('SIGTERM')) record.recordTerminationDelivery(owner.current, reservation, 'SIGTERM');
+          const sent = signalOwnedChild(child, reservation.id, identity, 'SIGTERM', timing.graceMs);
+          if (sent) record.recordTerminationDelivery(owner.current, reservation, sent);
+          else record.holdSignalRefusal(owner.current, reservation, identity);
         } catch {
           record.holdSignalRefusal(owner.current, reservation, identity);
         }
@@ -223,16 +225,16 @@ function escalateWatchedChild(input: {
     terminationCommitted(record, owner.current, reservation, identity) &&
     probeProcessIncarnation(identity.pid) === identity.incarnation
   ) {
-    let sent: boolean;
+    let sent: 'SIGTERM' | 'SIGKILL' | null;
     try {
-      sent = child.kill(signal);
+      sent = signalOwnedChild(child, reservation.id, identity, signal, timing.graceMs);
     } catch {
-      sent = false;
+      sent = null;
     }
     if (sent) {
-      record.recordTerminationDelivery(owner.current, reservation, signal);
+      record.recordTerminationDelivery(owner.current, reservation, sent);
       record.clearSignalRefusal(reservation);
-      return signal === 'SIGKILL' ? 'sent' : 'held';
+      return sent === 'SIGKILL' ? 'sent' : 'held';
     }
   }
   if (observeProcessLiveness(identity.pid) === 'absent') {
