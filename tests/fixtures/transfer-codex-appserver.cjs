@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A codex app-server whose gated turn reports progress before and after a controller transfer the test drives,
 // then completes when released or ends interrupted when the controller asks it to.
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -12,7 +13,6 @@ if (process.argv[2] === 'app-server' && process.argv[3] === '--help') {
 if (process.argv[2] !== 'app-server') process.exit(1);
 
 const state = path.join(process.env.HOME, '.fake-codex-state');
-let nextThread = 0;
 let threadId = '';
 let activeTurn = null;
 let emittedAfterTransfer = false;
@@ -58,9 +58,26 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     case 'config/read':
       send({ id: message.id, result: { config: {} } });
       break;
-    case 'thread/start':
-      threadId = 'thread-' + ++nextThread;
+    case 'thread/start': {
+      threadId = randomUUID();
+      // A continuation requires the original rollout in the selected profile.
+      const sessions = path.join(process.env.HOME, '.codex', 'sessions');
+      fs.mkdirSync(sessions, { recursive: true });
+      fs.writeFileSync(
+        path.join(sessions, `rollout-test-${threadId}.jsonl`),
+        JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n',
+      );
+      fs.writeFileSync(path.join(state, 'started-thread'), threadId, { flag: 'wx' });
       send({ method: 'thread/started', params: { thread: { id: threadId } } });
+      send({ id: message.id, result: { thread: { id: threadId } } });
+      break;
+    }
+    case 'thread/unsubscribe':
+      send({ id: message.id, result: { status: 'unsubscribed' } });
+      break;
+    case 'thread/resume':
+      threadId = message.params.threadId;
+      fs.writeFileSync(path.join(state, 'resumed-thread'), threadId);
       send({ id: message.id, result: { thread: { id: threadId } } });
       break;
     case 'turn/start': {

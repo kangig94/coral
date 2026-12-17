@@ -75,8 +75,16 @@ type TransferWorld = Readonly<{
 
 // A native entry point exercises the same executable resolution as a Windows install.
 // Inherit the JSON-RPC streams and keep the extra child alive until the gated turn exits.
-function installCodexFixture(bin: string): void {
+function installCodexFixture(bin: string, installation: 'native' | 'npm'): void {
   const fixture = join(process.cwd(), 'tests', 'fixtures', 'transfer-codex-appserver.cjs');
+  if (installation === 'npm') {
+    const scriptDir = join(bin, 'node_modules', '@openai', 'codex', 'bin');
+    mkdirSync(scriptDir, { recursive: true });
+    copyFileSync(fixture, join(scriptDir, 'codex.js'));
+    // Preflight and the durable wrapper must both bypass cmd.exe.
+    writeFileSync(join(bin, 'codex.cmd'), '@exit /b 86\r\n');
+    return;
+  }
   if (process.platform !== 'win32') {
     copyFileSync(fixture, join(bin, 'codex'));
     chmodSync(join(bin, 'codex'), 0o755);
@@ -108,11 +116,11 @@ class Codex {
   );
 }
 
-function createTransferWorld(): TransferWorld {
+function createTransferWorld(installation: 'native' | 'npm' = 'native'): TransferWorld {
   const home = mkdtempSync(join(tmpdir(), 'coral-host-transfer-home-'));
   const projectRoot = mkdtempSync(join(tmpdir(), 'coral-host-transfer-work-'));
   roots.push(home, projectRoot);
-  const binDir = join(home, 'bin');
+  const binDir = join(home, installation === 'npm' ? '한글 & npm' : 'bin');
   mkdirSync(binDir);
   mkdirSync(join(home, '.claude'));
   mkdirSync(join(home, '.codex'));
@@ -122,7 +130,7 @@ function createTransferWorld(): TransferWorld {
     join(home, '.codex', 'auth.json'),
     JSON.stringify({ tokens: { access_token: 'fake-access-token', account_id: 'fake-account-id' } }),
   );
-  installCodexFixture(binDir);
+  installCodexFixture(binDir, installation);
   const prompt = join(projectRoot, 'prompt.txt');
   writeFileSync(prompt, 'Keep working while the coordinator is replaced.');
   return {
@@ -351,6 +359,38 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
 }
 
 describe('real-process provider host transfer', () => {
+  it.runIf(process.platform === 'win32')(
+    'aborts and resumes the same npm Codex thread without running a batch shell',
+    async () => {
+      assertBuildArtifactsAvailable();
+      const world = createTransferWorld('npm');
+      const { oldFixture, jobId, waiter } = await startProxiedJob(world);
+      const cli = (...args: string[]) => runCli(oldFixture, world, args);
+      try {
+        expect(await cli('jobs', 'abort', jobId)).toContain(jobId);
+        await waiter.completed;
+        expect(waiter.output()).toContain('aborted');
+        expect(existsSync(join(world.state, 'terminal-interrupted'))).toBe(true);
+        writeFileSync(join(world.state, 'complete-next'), 'resume');
+        expect(launchedJobId(await cli('jobs', 'send', jobId, '-i', 'Continue the interrupted turn.'))).toBe(jobId);
+        expect(await cli('jobs', 'wait', jobId)).toContain('completed');
+        expect(readFileSync(join(world.state, 'resumed-thread'), 'utf8')).toBe(
+          readFileSync(join(world.state, 'started-thread'), 'utf8'),
+        );
+        expect(
+          readFileSync(join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', '2', 'result.md'), 'utf8'),
+        ).toContain('done');
+        const detail = await cli('jobs', 'detail', jobId);
+        expect(detail).toMatch(/Execution #1\s+Phase: aborted/u);
+        expect(detail).toMatch(/Execution #2\s+Phase: completed/u);
+      } finally {
+        await cli('backend', 'shutdown');
+      }
+      await waitForCondition(() => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'), 70_000);
+    },
+    180_000,
+  );
+
   it('transfers a live host to a compatible build at once and keeps its job through startup recovery', async () => {
     assertBuildArtifactsAvailable();
     const world = createTransferWorld();
