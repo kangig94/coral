@@ -5,7 +5,7 @@ import { isWindowsCoordinatorPipe, secureWindowsCoordinatorPipe } from '../../in
 
 // The public pipe never changes owners during a succession. Only the
 // authenticated connections with a pending frame cross Node's IPC.
-export type RelayTicket = { lease: string; secret: string };
+export type RelayTicket = { lease: string; secret: string; retirementNotice?: true };
 type Route = { path: string; port: number };
 type Offer = { ticket: RelayTicket; routes: Route[] };
 type Result = { kind: 'bound' } | { kind: 'incumbent'; socketPath: string };
@@ -13,6 +13,7 @@ type Result = { kind: 'bound' } | { kind: 'incumbent'; socketPath: string };
 const host = '127.0.0.1';
 const deadline = 5000;
 const maxPending = 128;
+const retirementNotice = 'R';
 
 function proof(secret: string, direction: string, nonce: Buffer, client: number, server: number): Buffer {
   return createHmac('sha256', secret)
@@ -96,8 +97,21 @@ export function acceptRelayConnections(
   };
 }
 
-function forward(pipe: Socket, port: number, secret: string): void {
+function forward(pipe: Socket, port: number, secret: string, connecting: Set<Promise<void>>): void {
   const tcp = createConnection({ port, host });
+  // The server proof means the incumbent has registered this socket in
+  // acceptRelayConnections. Do not wait for the lifetime of the RPC itself.
+  let admitted!: () => void;
+  const admission = new Promise<void>((resolve) => {
+    admitted = resolve;
+  });
+  connecting.add(admission);
+  const finish = () => {
+    clearTimeout(timeout);
+    tcp.off('close', finish);
+    connecting.delete(admission);
+    admitted();
+  };
   const close = () => {
     pipe.destroy();
     tcp.destroy();
@@ -108,17 +122,18 @@ function forward(pipe: Socket, port: number, secret: string): void {
   pipe.once('close', () => {
     if (!pipe.readableEnded) tcp.destroy();
   });
+  tcp.once('close', finish);
   tcp.once('close', () => {
     if (!tcp.readableEnded) pipe.destroy();
   });
-  tcp.setTimeout(deadline, close);
+  const timeout = setTimeout(close, deadline);
+  timeout.unref();
   // Do not send a single client byte to a port that may have been reused.
   readProof(tcp, (nonce) => {
     readProof(tcp, (mac) => {
       const local = tcp.localPort;
       if (!local || !timingSafeEqual(mac, proof(secret, 'server', nonce, local, port))) return close();
-      tcp.setTimeout(0);
-      tcp.off('timeout', close);
+      finish();
       tcp.write(proof(secret, 'relay', nonce, local, port));
       pipe.pipe(tcp).pipe(pipe);
     });
@@ -145,6 +160,8 @@ function leaseProof(ticket: RelayTicket, routes: Route[], nonce: Buffer, role: '
 async function publish({ ticket, routes }: Offer): Promise<void> {
   if (!routes.length || !isWindowsCoordinatorPipe(ticket.lease)) throw new Error('Empty or invalid relay offer');
   const leases = new Set<Socket>();
+  let owner: Socket | undefined;
+  let connecting = new Set<Promise<void>>();
   const control = createServer((socket) => {
     socket.on('error', () => socket.destroy());
     socket.setTimeout(deadline, () => socket.destroy());
@@ -154,6 +171,7 @@ async function publish({ ticket, routes }: Offer): Promise<void> {
       if (!timingSafeEqual(key, leaseProof(ticket, routes, nonce, 'holder'))) return socket.destroy();
       socket.setTimeout(0);
       leases.add(socket);
+      owner ??= socket;
       // A single record switches the whole claim, including legacy names.
       // Incomplete writes never change a subset of the addresses.
       const activate = () => {
@@ -162,9 +180,21 @@ async function publish({ ticket, routes }: Offer): Promise<void> {
           const update = socket.read(size) as Buffer;
           const ports = routes.map((_, i) => update.readUInt16BE(i * 2));
           if (ports.includes(0)) return socket.destroy();
+          const previous = owner;
+          const retiring = connecting;
+          owner = socket;
+          connecting = new Set();
           routes.forEach((route, i) => {
             route.port = ports[i];
           });
+          // No new public accept can use the old ports beyond this point.
+          // Notify their owner directly, even if durable serving was observed
+          // before the successor wrote the route update.
+          if (ticket.retirementNotice && previous) {
+            void Promise.all(retiring).then(() => {
+              if (!previous.destroyed) previous.write(retirementNotice);
+            });
+          }
         }
       };
       socket.on('readable', activate);
@@ -184,7 +214,9 @@ async function publish({ ticket, routes }: Offer): Promise<void> {
   for (const route of routes) {
     const { path } = route;
     if (!isWindowsCoordinatorPipe(path)) throw new Error('Invalid public pipe');
-    const server = createServer({ pauseOnConnect: true }, (socket) => forward(socket, route.port, ticket.secret));
+    const server = createServer({ pauseOnConnect: true }, (socket) =>
+      forward(socket, route.port, ticket.secret, connecting),
+    );
     try {
       await listen(server, path);
     } catch (error: unknown) {
@@ -207,13 +239,58 @@ export function runWindowsRelay(): void {
 }
 
 type Control = { activate: () => void; close: () => void };
+type RelayControl = Control & { waitForRetirement: () => Promise<void> };
 export type RelayLease = Control & {
   ticket: RelayTicket;
   setServing: (serving: boolean) => void;
   waitForAdmissions: () => Promise<void>;
 };
 
-export function joinWindowsRelay(ticket: RelayTicket, routes: Route[], lost: () => void): Promise<Control> {
+// A lease may be activated again after rollback. Count notices even if
+// they arrive before the final drain or in one read after a switch back.
+function trackRouteRetirement(socket: Socket, initial: boolean) {
+  let outstanding = initial ? 1 : 0;
+  const waiters = new Set<() => void>();
+  const wake = () => {
+    for (const done of waiters) done();
+  };
+  socket.on('data', (notices: Buffer) => {
+    for (const notice of notices) {
+      if (notice !== retirementNotice.charCodeAt(0) || !outstanding) return socket.destroy();
+      outstanding--;
+    }
+    if (!outstanding) wake();
+  });
+  socket.once('close', wake);
+  return {
+    activate: () => {
+      outstanding++;
+    },
+    wait: async () => {
+      if (!outstanding || socket.destroyed) return;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          waiters.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          process.emitWarning('Windows relay route retirement timed out');
+          done();
+        }, deadline);
+        timer.unref();
+        waiters.add(done);
+      });
+    },
+  };
+}
+
+export function joinWindowsRelay(
+  ticket: RelayTicket,
+  routes: Route[],
+  lost: () => void,
+  initial = false,
+): Promise<RelayControl> {
   if (!isWindowsCoordinatorPipe(ticket.lease) || !/^[0-9a-f]{64}$/u.test(ticket.secret)) {
     throw new Error('Invalid Windows relay ticket');
   }
@@ -234,10 +311,14 @@ export function joinWindowsRelay(ticket: RelayTicket, routes: Route[], lost: () 
           if (bytes.toString() !== '1') return socket.destroy();
           socket.setTimeout(0);
           joined = true;
+          // Inherited tickets from older relays have no notice capability.
+          const retirement = ticket.retirementNotice ? trackRouteRetirement(socket, initial) : undefined;
           resolve({
+            waitForRetirement: () => retirement?.wait() ?? Promise.resolve(),
             activate: () => {
               const update = Buffer.alloc(routes.length * 2);
               routes.forEach((route, i) => update.writeUInt16BE(route.port, i * 2));
+              retirement?.activate();
               socket.write(update);
             },
             close: () => {
@@ -257,9 +338,10 @@ export async function startWindowsRelay(
   executable: string,
   inherited?: RelayTicket,
 ): Promise<RelayLease | { kind: 'incumbent'; socketPath: string }> {
-  const ticket = inherited ?? {
+  const ticket: RelayTicket = inherited ?? {
     lease: '\\\\.\\pipe\\coral-coordinator-' + randomBytes(32).toString('hex'),
     secret: randomBytes(32).toString('hex'),
+    retirementNotice: true,
   };
   const bound: Route[] = [];
   const admissions: Array<() => Promise<void>> = [];
@@ -280,7 +362,7 @@ export async function startWindowsRelay(
   // window neither contender can safely claim all public names on its own.
   let serving = !inherited;
   let closed = false;
-  let control: Control | undefined;
+  let control: RelayControl | undefined;
   const lost = () => {
     control = undefined;
     if (closed) return;
@@ -307,6 +389,7 @@ export async function startWindowsRelay(
   return {
     ticket,
     waitForAdmissions: async () => {
+      await control?.waitForRetirement();
       await Promise.all(admissions.map((wait) => wait()));
     },
     setServing: (value) => {
@@ -325,7 +408,7 @@ async function launchRelay(
   ticket: RelayTicket,
   bound: Route[],
   lost: () => void,
-): Promise<Control | { kind: 'incumbent'; socketPath: string }> {
+): Promise<RelayControl | { kind: 'incumbent'; socketPath: string }> {
   const child = spawn(process.execPath, [executable, '--windows-pipe-relay'], {
     detached: true,
     windowsHide: true,
@@ -344,7 +427,7 @@ async function launchRelay(
       child.send({ ticket, routes: bound });
     });
     if (result.kind === 'incumbent') return result;
-    return await joinWindowsRelay(ticket, bound, lost);
+    return await joinWindowsRelay(ticket, bound, lost, true);
   } finally {
     if (child.connected) child.disconnect();
     child.unref();

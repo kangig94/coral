@@ -108,11 +108,42 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
       if ('kind' in successor) throw new Error('Unexpected existing relay');
       try {
         await check('original');
-        successor.activate();
-        await check('next');
+        // Hold a legacy connection between the relay's connect() and the
+        // incumbent's admission callback. Its local pending map is still empty.
+        const legacy = original[1].server;
+        const authenticate = legacy.listeners('connection')[0] as (socket: Socket) => void;
+        legacy.off('connection', authenticate);
+        const incoming = once(legacy, 'connection');
+        const client = createConnection(paths[1]);
+        const reply = once(client, 'data');
+        client.write('in flight');
+        const [pending] = (await incoming) as [Socket];
+        legacy.on('connection', authenticate);
+        try {
+          const retired = vi.fn();
+          const draining = relay.waitForAdmissions().then(retired);
+          await check('original');
+          expect(retired).not.toHaveBeenCalled();
+          successor.activate();
+          await check('next');
+          expect(retired).not.toHaveBeenCalled();
+          authenticate(pending);
+          await draining;
+          expect(retired).toHaveBeenCalledOnce();
+          expect((await reply)[0].toString()).toBe('original');
+        } finally {
+          pending.destroy();
+          client.destroy();
+        }
         relay.activate();
+        await successor.waitForAdmissions();
+        const retiredAgain = vi.fn();
+        const finalDrain = relay.waitForAdmissions().then(retiredAgain);
         await check('original');
+        expect(retiredAgain).not.toHaveBeenCalled();
         successor.activate();
+        await finalDrain;
+        expect(retiredAgain).toHaveBeenCalledOnce();
         relay.close();
         await check('next');
       } finally {
