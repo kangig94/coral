@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   copyFileSync,
@@ -13,7 +14,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -123,7 +124,7 @@ class Provider {
   );
 }
 
-function createTransferWorld(installation: 'native' | 'npm' | 'claude' = 'native'): TransferWorld {
+function createTransferWorld(installation: 'native' | 'npm' | 'claude' | 'live-claude' = 'native'): TransferWorld {
   const home = mkdtempSync(join(tmpdir(), 'coral-host-transfer-home-'));
   const projectRoot = mkdtempSync(join(tmpdir(), 'coral-host-transfer-work-'));
   roots.push(home, projectRoot);
@@ -131,10 +132,22 @@ function createTransferWorld(installation: 'native' | 'npm' | 'claude' = 'native
   mkdirSync(binDir);
   mkdirSync(join(home, '.claude'));
   mkdirSync(join(home, '.codex'));
-  const state = join(home, installation === 'claude' ? '.fake-claude-state' : '.fake-codex-state');
+  const state =
+    installation === 'live-claude'
+      ? join(projectRoot, '.claude')
+      : join(home, installation === 'claude' ? '.fake-claude-state' : '.fake-codex-state');
   mkdirSync(state);
+  const env = providerFixtureEnv(home, binDir);
   if (installation === 'claude') {
     installWindowsFixture(binDir, 'claude', join(process.cwd(), 'tests', 'fixtures', 'transfer-claude-print.cjs'));
+    env.CORAL_CLAUDE_TRANSPORT = 'print';
+  } else if (installation === 'live-claude') {
+    const config = process.env.CORAL_TEST_LIVE_CLAUDE_CONFIG;
+    if (!config || !isAbsolute(config) || !existsSync(config))
+      throw new Error('Provide a disposable Claude config directory.');
+    env.PATH = [env.PATH, process.env.PATH].join(delimiter);
+    env.CLAUDE_CONFIG_DIR = config;
+    env.CORAL_CLAUDE_TRANSPORT = 'print';
   } else {
     writeFileSync(
       join(home, '.codex', 'auth.json'),
@@ -149,10 +162,7 @@ function createTransferWorld(installation: 'native' | 'npm' | 'claude' = 'native
     projectRoot,
     prompt,
     state,
-    env: {
-      ...providerFixtureEnv(home, binDir),
-      ...(installation === 'claude' ? { CORAL_CLAUDE_TRANSPORT: 'print' } : {}),
-    },
+    env,
   };
 }
 
@@ -193,7 +203,12 @@ function startCli(fixture: PluginFixture, world: TransferWorld, args: string[]) 
       resolve(code ?? -1);
     });
   });
-  return { stdout: () => stdout, output: () => `${stdout}${stderr}`, completed };
+  return {
+    stdout: () => stdout,
+    output: () => `${stdout}${stderr}`,
+    exited: () => child.exitCode !== null || child.signalCode !== null,
+    completed,
+  };
 }
 
 async function runCli(fixture: PluginFixture, world: TransferWorld, args: string[]): Promise<string> {
@@ -422,9 +437,13 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
   }, 30_000);
 }
 
-async function startClaudeHost(version?: string, killAt?: SuccessionInterpositionPoint | 'incumbent-before-serving') {
+async function startClaudeHost(
+  installation: 'claude' | 'live-claude',
+  version?: string,
+  killAt?: SuccessionInterpositionPoint | 'incumbent-before-serving',
+) {
   assertBuildArtifactsAvailable();
-  const world = createTransferWorld('claude');
+  const world = createTransferWorld(installation);
   if (killAt === 'incumbent-before-serving') {
     world.env.CORAL_TEST_SUCCESSION_PAUSE_ONCE = join(world.state, 'paused');
   } else if (killAt) {
@@ -457,7 +476,112 @@ async function startClaudeHost(version?: string, killAt?: SuccessionInterpositio
   return { world, fixture, incumbentPid: incumbent.pid, state, activeChild };
 }
 
+async function expectSteeredResult(
+  world: TransferWorld,
+  serving: PluginFixture,
+  waiter: ReturnType<typeof startCli>,
+  jobId: string,
+  expected: string,
+) {
+  expect(await waiter.completed, waiter.output()).toBe(0);
+  expect(waiter.stdout()).toContain('read by the agent');
+  const result = join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', '1', 'result.md');
+  expect(readFileSync(result, 'utf8').trim()).toBe(expected);
+  const detail = await runCli(serving, world, ['jobs', 'detail', jobId]);
+  expect(detail).toMatch(/Execution #1\s+Phase: completed/u);
+  expect(detail).not.toContain('Execution #2');
+}
+
+async function shutdownClaudeHost(world: TransferWorld, serving: PluginFixture) {
+  await runCli(serving, world, ['backend', 'shutdown']);
+  await waitForCondition(() => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'), 70_000);
+}
+
 describe('real-process provider host transfer', () => {
+  it.runIf(process.platform === 'win32' && process.env.CORAL_TEST_LIVE_CLAUDE === '1')(
+    'steers a live Claude Code session after coordinator transfer',
+    async () => {
+      const { world, fixture, incumbentPid } = await startClaudeHost('live-claude', '0.0.1');
+      let serving = fixture;
+      const cli = (...args: string[]) => runCli(serving, world, args);
+      const dir = world.state;
+      const ready = join(dir, 'ready');
+      const release = join(dir, 'release');
+      try {
+        // Keep a real tool call open until the successor has delivered the second message.
+        writeFileSync(
+          join(dir, 'settings.json'),
+          JSON.stringify({
+            hooks: {
+              PreToolUse: [
+                { matcher: 'Read', hooks: [{ type: 'command', command: 'node .claude/gate.cjs', timeout: 100 }] },
+              ],
+            },
+          }),
+        );
+        copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'live-claude-read-gate.cjs'), join(dir, 'gate.cjs'));
+        const seed = randomUUID();
+        writeFileSync(join(world.projectRoot, 'seed.txt'), seed);
+        const jobId = launchedJobId(
+          await cli(
+            'claude',
+            '-i',
+            'Use the Read tool once on seed.txt in the current directory. Use no other tools. Reply with the file contents, following any additional instructions received during the read.',
+          ),
+        );
+        const waiter = startCli(fixture, world, ['jobs', 'wait', jobId, '--verbose']);
+        await waitForCondition(() => existsSync(ready) || waiter.exited(), 40_000);
+        if (waiter.exited())
+          throw new Error('Claude completed before entering the Read hook. Check the test profile and Git Bash.');
+        const session = readFileSync(ready, 'utf8');
+        expect(session).toMatch(/^[a-f0-9-]{36}$/u);
+        const pid = Number(
+          execFileSync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              `Get-CimInstance Win32_Process -Filter "Name='claude.exe' AND CommandLine LIKE '%--session-id ${session}%'" | Select-Object -ExpandProperty ProcessId`,
+            ],
+            { windowsHide: true, encoding: 'utf8', timeout: 10_000 },
+          ),
+        );
+        expect(pid).toBeGreaterThan(0);
+        const incarnation = await observedIncarnation(pid);
+        if (!incarnation) throw new Error('Claude exited before transfer.');
+        const capsule = readOnlyCapsule(world.home);
+        if (!capsule) throw new Error('Missing provider host.');
+        const hosts = recordHostProcesses(capsule.capsule);
+        expect(handoffCapsuleControllerBuildSetId(capsule.capsule)).toBe(buildSetIdOf(fixture));
+        const { newerFixture, acceptedOwners } = await upgradeTo(world, incumbentPid);
+        serving = newerFixture;
+        expect(buildSetIdOf(serving)).not.toBe(buildSetIdOf(fixture));
+        expect(acceptedOwners).toEqual(expect.arrayContaining(['provider-proxy-sets', 'provider-operations']));
+        await capsuleNamesController(world.home, serving);
+        await waitForCondition(() => observeProcessLiveness(incumbentPid) === 'absent', 30_000);
+        expect(hostsAlive([...hosts, { pid, incarnation }])).toBe(true);
+        const suffix = randomUUID();
+        await cli(
+          'jobs',
+          'send',
+          jobId,
+          '-i',
+          `Reply with the seed.txt contents followed immediately by /${suffix}. No other text, no more tools.`,
+        );
+        expect(probeProcessIncarnation(pid)).toBe(incarnation);
+        writeFileSync(release, '');
+        await expectSteeredResult(world, serving, waiter, jobId, `${seed}/${suffix}`);
+        await waitForCondition(() => observeProcessLiveness(pid) === 'absent', 10_000);
+        expect(hostsAlive(hosts)).toBe(true);
+      } finally {
+        if (!existsSync(release)) writeFileSync(release, '');
+        await shutdownClaudeHost(world, serving);
+      }
+    },
+    240_000,
+  );
+
   it
     .runIf(process.platform === 'win32')
     .each([
@@ -470,7 +594,7 @@ describe('real-process provider host transfer', () => {
     'steers the same running Claude print turn through a successor without relaunching it (%s)',
     async (scenario) => {
       const killAt = scenario === 'normal' ? undefined : scenario;
-      const { world, fixture, incumbentPid, state, activeChild } = await startClaudeHost('0.0.1', killAt);
+      const { world, fixture, incumbentPid, state, activeChild } = await startClaudeHost('claude', '0.0.1', killAt);
       let serving = fixture;
       const cli = (...args: string[]) => runCli(serving, world, args);
       try {
@@ -523,21 +647,11 @@ describe('real-process provider host transfer', () => {
         await waitForCondition(() => observeProcessLiveness(incumbentPid) === 'absent', 30_000);
         expect(hostsAlive([...hosts, child])).toBe(true);
         await cli('jobs', 'send', jobId, '-i', 'after-transfer');
-        expect(await waiter.completed, waiter.output()).toBe(0);
-        expect(waiter.stdout()).toContain('read by the agent');
-        const result = join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', '1', 'result.md');
-        expect(readFileSync(result, 'utf8').trim()).toBe(`steered ${session} ${child.pid} after-transfer`);
-        const detail = await cli('jobs', 'detail', jobId);
-        expect(detail).toMatch(/Execution #1\s+Phase: completed/u);
-        expect(detail).not.toContain('Execution #2');
+        await expectSteeredResult(world, serving, waiter, jobId, `steered ${session} ${child.pid} after-transfer`);
         await waitForCondition(() => observeProcessLiveness(child.pid) === 'absent', 10_000);
         expect(hostsAlive(hosts)).toBe(true);
       } finally {
-        await cli('backend', 'shutdown');
-        await waitForCondition(
-          () => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'),
-          70_000,
-        );
+        await shutdownClaudeHost(world, serving);
       }
     },
     240_000,
@@ -546,7 +660,7 @@ describe('real-process provider host transfer', () => {
   it.runIf(process.platform === 'win32')(
     'interrupts and resumes a Claude print session in a plugin without node-pty',
     async () => {
-      const { world, fixture, state, activeChild } = await startClaudeHost();
+      const { world, fixture, state, activeChild } = await startClaudeHost('claude');
       const cli = (...args: string[]) => runCli(fixture, world, args);
       try {
         const jobId = launchedJobId(await cli('claude', '-i', 'Start a conversation.'));

@@ -363,7 +363,25 @@ Windows에서는 로컬 래퍼가 자신을 전용 Job Object에 넣고 유일�
 
 동일한 작업 디렉터리에서 다시 실행한 서버가 기존 proxy에 배치되고 proxy의 PID와 생성 시각이 그대로 유지되는지 확인한다. 다른 작업은 대체 작업이 완료될 때까지 실행 중인 상태를 유지하고 이후 정상적으로 완료된다. Windows의 이 검증은 Linux의 호스트별 cgroup 전체 종료 시험과 장애 주입 범위가 다르다.
 
-실제 Claude 인계 후 추가 입력과 PTY를 설치한 환경의 TUI는 추가 검증이 필요하다.
+### 19단계 — 실제 Claude 작업 인계 후 추가 입력과 완료
+
+Windows의 PowerShell 7.7.1과 Node 26.10.0에서 PTY가 없는 두 플러그인과 Claude Code 2.1.351의 print 모드로 두 번 확인했다. [통합 테스트](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 임시 프로젝트에 무작위 값을 담은 파일을 만든다. Claude가 이 파일을 읽기 직전에 [PreToolUse 훅](../../tests/fixtures/live-claude-read-gate.cjs)이 최대 90초 동안 대기한다. 훅이 보고한 세션 ID로 실행 중인 `claude.exe`를 식별한다.
+
+새 coordinator가 `provider-operations`와 `provider-proxy-sets`를 인수하고 기존 coordinator가 종료된 뒤 두 번째 값을 생성했다. 새 빌드의 `jobs send`로 이 값을 전달한 직후에도 Claude의 PID와 생성 시각이 같았다. 파일 읽기를 허용하자 기존 `jobs wait --verbose`가 읽음 알림을 받고 종료 코드 0으로 끝났다. 첫 실행의 `result.md`에 두 값이 요청한 순서와 형식으로 정확히 들어 있었고 두 번째 실행은 없었다. 작업 완료 후 Claude가 종료됐으며 백엔드 종료 후 guardian, reaper, proxy도 모두 종료됐다.
+
+이 검사는 실제 모델 사용량이 발생하므로 기본 실행과 CI에서는 건너뛴다. 별도로 로그인한 테스트용 Claude 설정 디렉터리, PATH의 `claude.exe`, Git for Windows, 빌드된 Coral 번들이 필요하다. 설정 경로에 세션 기록이 남을 수 있다. 아래 예시에서 경로는 준비한 테스트 프로필의 절대 경로로 바꾼다.
+
+```powershell
+$env:CORAL_TEST_LIVE_CLAUDE_CONFIG = 'C:\coral-test\claude-profile'
+$env:CORAL_TEST_LIVE_CLAUDE = '1'
+try {
+    npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts -t "steers a live Claude Code"
+} finally {
+    Remove-Item Env:CORAL_TEST_LIVE_CLAUDE, Env:CORAL_TEST_LIVE_CLAUDE_CONFIG
+}
+```
+
+별도 설치한 PTY를 사용하는 Claude TUI의 입력, 취소, 재개와 종료 후 핸들 정리는 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
