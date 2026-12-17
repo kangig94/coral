@@ -22,9 +22,11 @@ import {
 import { providerHostObservationSchema } from '../infra/provider-host-observation.js';
 import { createRealTimePort } from '../infra/time.js';
 import { resolveProviderLaunch } from '../infra/windows-shell.js';
+import { bindWindowsWrapperJob } from '../infra/windows-provider-job.js';
 
 const GROUP_FINALIZER_MODE = '--finalize-group';
 const PROVIDER_HOST_MODE = '--provider-host';
+const WINDOWS_PROVIDER_HOST_MODE = '--windows-provider-host';
 const GROUP_OBSERVATION_INTERVAL_MS = 50;
 const GROUP_OBSERVATION_TIMEOUT_MS = 1_000;
 const GROUP_FINALIZER_RETRY_DELAYS_MS = [250, 500, 1_000] as const;
@@ -745,7 +747,7 @@ async function runWrapper(payloadPath: string | undefined): Promise<void> {
   childStdin.end();
 }
 
-function runProviderHost(command: string | undefined, args: string[]): void {
+function runProviderHost(command: string | undefined, args: string[], windowsLocal: boolean): void {
   const value = process.env[CUSTODY_PROCESS_TICKET_ENV];
   if (value === undefined) throw new Error('Provider host wrapper requires a custody ticket.');
   const ticket = parseCustodyProcessTicket(value);
@@ -824,12 +826,19 @@ function runProviderHost(command: string | undefined, args: string[]): void {
     delete process.env.CORAL_FAILURE_DOMAIN;
     delete process.env.CORAL_FAILURE_DOMAIN_ROOT;
     const payloadEntered = placement.kind === 'entered';
+    if (windowsLocal) {
+      if (process.platform !== 'win32') throw new Error('Windows provider host requires Windows.');
+      const self = { pid: process.pid, incarnation };
+      bindWindowsWrapperJob(self, self);
+    }
     if (payloadEntered) {
       try {
         recordCustodyPayloadEntry(ticket, { pid: process.pid, incarnation });
       } catch {
         // Entry-proof publication failure must not prevent payload startup.
       }
+    }
+    if (payloadEntered || windowsLocal) {
       if (!process.connected || process.send === undefined)
         throw new Error('Provider host placement channel is unavailable.');
       process.send(
@@ -853,8 +862,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   const [modeOrPayloadPath, processGroupIdArgument, exitArgument] = process.argv.slice(2);
   if (modeOrPayloadPath === GROUP_FINALIZER_MODE) {
     runGroupFinalizer(processGroupIdArgument, exitArgument);
-  } else if (modeOrPayloadPath === PROVIDER_HOST_MODE) {
-    runProviderHost(processGroupIdArgument, process.argv.slice(4));
+  } else if (modeOrPayloadPath === PROVIDER_HOST_MODE || modeOrPayloadPath === WINDOWS_PROVIDER_HOST_MODE) {
+    runProviderHost(processGroupIdArgument, process.argv.slice(4), modeOrPayloadPath === WINDOWS_PROVIDER_HOST_MODE);
   } else {
     void runWrapper(modeOrPayloadPath);
   }

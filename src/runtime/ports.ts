@@ -197,6 +197,7 @@ export interface ProcessPort {
   // Sync exec uses spawnSync semantics, including SIGTERM-only timeout handling.
   execSync(command: string, args: string[], options?: RuntimeExecOptions): ExecResult;
   kill(pid: number, signal: NodeJS.Signals | 0): boolean;
+  terminateWindowsProcess?(identity: RecordedProcessIdentity): boolean;
   observeLiveness(pid: number): ProcessLiveness;
   readProcessIncarnation(pid: number, platform: NodeJS.Platform): ProcessIncarnation | null;
   /** Process observation must remain non-blocking, tri-state, and bound to exact identity. */

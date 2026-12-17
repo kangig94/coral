@@ -55,21 +55,23 @@ try {
 } finally { $p.Dispose() }
 `;
 
+function isWindowsIdentity({ pid, incarnation }: ChildIdentity): boolean {
+  return (
+    process.platform === 'win32' &&
+    Number.isSafeInteger(pid) &&
+    pid > 0 &&
+    pid <= 0x7fffffff &&
+    /^win32:[1-9]\d{17}$/u.test(incarnation)
+  );
+}
+
 export function signalWindowsCoordinator(
   launchId: string,
   child: ChildIdentity,
   signal: 'SIGTERM' | 'SIGKILL',
 ): boolean {
   const { pid, incarnation } = child;
-  if (
-    process.platform !== 'win32' ||
-    !launchId ||
-    !Number.isInteger(pid) ||
-    pid <= 0 ||
-    pid > 0x7fffffff ||
-    !/^win32:[1-9]\d{17}$/u.test(incarnation)
-  )
-    return false;
+  if (!launchId || !isWindowsIdentity(child)) return false;
   try {
     if (signal === 'SIGTERM') {
       // Queue the request even if the target event loop is blocked. Only a
@@ -81,6 +83,16 @@ export function signalWindowsCoordinator(
         closeSync(fd);
       }
     }
+    return terminateWindowsProcess(child);
+  } catch {
+    return false;
+  }
+}
+
+export function terminateWindowsProcess(child: ChildIdentity): boolean {
+  if (!isWindowsIdentity(child)) return false;
+  const { pid, incarnation } = child;
+  try {
     const root = process.env.SystemRoot;
     if (pid === process.pid || !root || !/^[a-z]:[\\/]/iu.test(root)) return false;
     const output = execFileSync(

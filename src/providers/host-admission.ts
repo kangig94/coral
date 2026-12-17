@@ -145,8 +145,7 @@ export class ProviderHostUnsupportedPlatformError extends Error {
   constructor(platform: string) {
     super(
       `Provider host admission is unsupported on platform '${platform}': ` +
-        'Coral requires detached provider servers to form a signalable POSIX process group. ' +
-        'Run Coral on a supported POSIX platform.',
+        'Coral requires process identity probes and a POSIX process group or Windows Job Object.',
     );
     this.name = 'ProviderHostUnsupportedPlatformError';
     this.platform = platform;
@@ -155,7 +154,7 @@ export class ProviderHostUnsupportedPlatformError extends Error {
 }
 
 export function assertProviderHostPlatformSupported(platform: string): void {
-  if (!canSignalProviderHostProcessGroup(platform) || !canProbeProcessIncarnation(platform)) {
+  if ((platform !== 'win32' && !canSignalProviderHostProcessGroup(platform)) || !canProbeProcessIncarnation(platform)) {
     throw new ProviderHostUnsupportedPlatformError(platform);
   }
 }

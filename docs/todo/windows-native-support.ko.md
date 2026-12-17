@@ -323,7 +323,13 @@ PowerShell에서 PTY가 없는 플러그인 두 개와 실제 Claude Code 2.1.35
 
 두 경우 모두 인계 전부터 대기한 CLI가 복구 후의 읽음 알림과 완료 결과를 받았다. 같은 Claude 자식 프로세스와 세션이 `jobs send`로 보낸 추가 입력을 처리했고 실행 기록은 한 건이었다. 별도 실험에서 기존 coordinator가 종료된 뒤 첫 번째 새 coordinator도 기한 내에 서비스를 시작하지 못하자 이전 빌드가 다시 기동했다. 새 시도 ID로 인계를 마친 뒤에도 같은 작업을 완료했다. 이 기한 만료 실험은 자동 검사 두 건에 포함되지 않는다.
 
-실제 Claude에 인계 후 추가 입력을 보내는 경우, PTY를 설치한 환경의 TUI, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증이 필요하다.
+### 13단계 — proxy 없이 로컬 provider 호스트 실행
+
+Windows에서는 로컬 래퍼가 자신을 전용 Job Object에 넣고 유일한 비상속 핸들을 보유한다. 등록 성공 후에만 provider를 실행한다. coordinator는 배치 확인 메시지와 custody 기록의 PID·생성 시각이 일치해야 호스트를 받아들인다. proxy를 사용하는 경우 기존 guardian과 reaper의 공동 소유를 유지한다.
+
+[Windows 통합 테스트](../../tests/integration/provider-proxy/windows-wrapper.test.ts)는 로컬 서버와 초기화 요청을 주고받는다. 생성 시각이 다른 종료 요청이 거부되고 coordinator가 기록된 호스트를 회수하면 별도 실행한 후손까지 사라지는 것을 확인한다.
+
+실제 Claude에 인계 후 추가 입력을 보내는 경우, PTY를 설치한 환경의 TUI, durable CLI 실행은 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 

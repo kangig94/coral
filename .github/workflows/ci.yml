@@ -44,7 +44,7 @@ jobs:
       - run: npm run test:capacity
       - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/transport/ipc/windows-pipe.test.ts
       - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/windows-succession.test.ts
-      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/provider-proxy/windows-job.test.ts
+      - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/provider-proxy/windows-job.test.ts tests/integration/provider-proxy/windows-wrapper.test.ts
       - run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts
       - name: Check test runner, native paths and simulated jobs on Windows
         run: >-

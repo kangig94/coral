@@ -1,5 +1,6 @@
 import { SYNC_OPEN_FLAGS } from '../infra/sync-open-flags.js';
 import { hasWindowsPrivateFileAccess, setWindowsPrivateMode } from '../infra/windows-private-access.js';
+import { terminateWindowsProcess } from '../infra/windows-coordinator-retirement.js';
 import { createHostPressureMonitor } from '../infra/host-pressure.js';
 import { z } from 'zod';
 import {
@@ -986,6 +987,7 @@ function createRealProcessPort({
         return false;
       }
     },
+    ...(capturedEnv.platform === 'win32' ? { terminateWindowsProcess } : {}),
     observeLiveness: (pid) => observeProcessLiveness(pid),
     readProcessIncarnation: (pid, platform) => probeProcessIncarnation(pid, platform),
     observeRecordedProcessAsync,

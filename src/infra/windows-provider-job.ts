@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { win32 } from 'node:path';
 
 import type { FailureDomainContainment } from './failure-domain.js';
@@ -67,7 +68,8 @@ public static class CoralJob {
 
   // All local handles are scoped to this one-shot helper process.
   public static string Bind(string name, string guardian, string reaper, string proxy) {
-    IntPtr first = Pin(guardian, 0x40), second = Pin(reaper, 0x40);
+    IntPtr first = Pin(guardian, 0x40);
+    IntPtr second = String.IsNullOrEmpty(reaper) ? IntPtr.Zero : Pin(reaper, 0x40);
     IntPtr payload = Pin(proxy, 0x101); // PROCESS_SET_QUOTA | PROCESS_TERMINATE
     IntPtr job = CreateJobObject(IntPtr.Zero, name);
     Check(job != IntPtr.Zero && Marshal.GetLastWin32Error() != 183);
@@ -75,7 +77,7 @@ public static class CoralJob {
     Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(Limits))));
     IntPtr copy;
     Check(DuplicateHandle(GetCurrentProcess(), job, first, out copy, 4, false, 0));
-    Check(DuplicateHandle(GetCurrentProcess(), job, second, out copy, 4, false, 0));
+    if (second != IntPtr.Zero) Check(DuplicateHandle(GetCurrentProcess(), job, second, out copy, 4, false, 0));
     Check(AssignProcessToJobObject(job, payload));
     return "bound";
   }
@@ -109,6 +111,22 @@ function identity({ pid, incarnation }: RecordedProcessIdentity): string {
 // Only the paired enforcers know the secret. Never open a pre-existing job
 // when binding, or turn a failed open into an absence observation.
 export function windowsProviderJob(secret: string, proxy: RecordedProcessIdentity) {
+  const { domain, bind } = createJob(secret, proxy);
+  return {
+    domain,
+    bind: (guardian: RecordedProcessIdentity, reaper: RecordedProcessIdentity) => bind(guardian, reaper),
+  };
+}
+
+// The wrapper is the sole owner. Its handle cannot be inherited by the
+// payload, so even an uncatchable termination releases the entire job.
+export function bindWindowsWrapperJob(wrapper: RecordedProcessIdentity, payload: RecordedProcessIdentity) {
+  const job = createJob(randomUUID(), payload);
+  job.bind(wrapper);
+  return job.domain;
+}
+
+function createJob(secret: string, proxy: RecordedProcessIdentity) {
   const root = process.env.SystemRoot;
   if (!root || !/^[a-z]:[\\/]/iu.test(root)) throw new Error('Cannot locate Windows System32.');
   const name = 'Local\\coral-provider-' + sha256Hex(JSON.stringify([secret, identity(proxy)]));
@@ -144,11 +162,11 @@ export function windowsProviderJob(secret: string, proxy: RecordedProcessIdentit
   };
   return {
     domain,
-    bind(guardian: RecordedProcessIdentity, reaper: RecordedProcessIdentity) {
+    bind(guardian: RecordedProcessIdentity, reaper?: RecordedProcessIdentity) {
       if (
         run('bind', {
           CORAL_GUARDIAN: identity(guardian),
-          CORAL_REAPER: identity(reaper),
+          CORAL_REAPER: reaper === undefined ? '' : identity(reaper),
           CORAL_PROXY: identity(proxy),
         }) !== 'bound'
       )

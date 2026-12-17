@@ -59,6 +59,7 @@ function containmentReaperWithClock<Scope extends symbol>(
       clock.shiftMilliseconds(clock.now(), PROVIDER_HOST_REAP_DEADLINE_MS),
       {
         maxRecordedRoots: 0,
+        terminateWindowsWrapper: runtime.process.terminateWindowsProcess,
         clock,
         process: runtime.process,
         platform: runtime.env.platform() as NodeJS.Platform,
