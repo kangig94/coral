@@ -1,37 +1,78 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { spawn } from '@lydell/node-pty';
-import { windowsPtyLifetime } from '../../src/providers/claude/appserver/windows-pty.ts';
+import { fileURLToPath } from 'node:url';
+import {
+  runWindowsPtyOwner,
+  spawnWindowsPty,
+  WINDOWS_PTY_MODE,
+} from '../../src/providers/claude/appserver/windows-pty.ts';
 
-// Exercise ConPTY under the same filesystem guard as the broker. The caller
-// also checks that this process can drain without an explicit process.exit().
+const entry = fileURLToPath(import.meta.url);
+const options = { env: process.env, cols: 120, rows: 30 };
 const resources = () =>
   process
     .getActiveResourcesInfo()
-    .filter((kind) => kind === 'MessagePort' || kind === 'PipeWrap')
+    .filter((kind) => ['MessagePort', 'PipeWrap', 'ProcessWrap'].includes(kind))
     .sort();
-// Worker creation lazily opens the parent's stdio. Include both streams in the baseline.
-process.stdout.write('');
-process.stderr.write('');
-const baseline = resources();
-for (const stop of [false, true]) {
-  const script = stop ? 'console.log("ready");setTimeout(()=>{},15000)' : 'console.log("ready")';
-  const terminal = spawn(process.execPath, ['-e', script], { env: process.env, cols: 120, rows: 30 });
-  const lifetime = windowsPtyLifetime(terminal);
+
+function handleCount() {
+  const count = Number(
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${process.pid}).HandleCount`],
+      { encoding: 'utf8', windowsHide: true },
+    ),
+  );
+  assert.ok(count > 0);
+  return count;
+}
+
+async function run(stop) {
+  const script = stop
+    ? 'process.stdin.setRawMode(true);process.stdin.once("data",b=>console.log("ack="+b));console.log("ready");setTimeout(()=>{},20000)'
+    : 'console.log("ready");process.exitCode=17';
+  const terminal = await spawnWindowsPty(entry, { command: process.execPath, args: ['-e', script], options });
   let text = '';
+  let sent = false;
   const exit = new Promise((resolve) => terminal.onExit(resolve));
   terminal.onData((chunk) => {
     text += chunk;
-    if (stop && text.includes('ready')) {
-      lifetime.kill();
-      lifetime.kill();
+    if (stop && !sent && text.includes('ready')) {
+      sent = true;
+      terminal.write('x');
+    }
+    if (stop && text.includes('ack=x')) {
+      terminal.kill('SIGTERM');
+      terminal.kill('SIGKILL');
     }
   });
   const event = await exit;
-  lifetime.closed();
+  assert.ifError(event.error);
   assert.ok(text.includes('ready'));
-  if (!stop) assert.equal(event.exitCode, 0);
-  for (let i = 0; i < 60 && resources().length > baseline.length; i++) await sleep(50);
-  assert.deepEqual(resources(), baseline);
+  if (stop) assert.ok(text.includes('ack=x'));
+  else assert.equal(event.code, 17);
+  await sleep(50);
 }
-console.log('PTY drained');
+
+if (process.argv[2] === WINDOWS_PTY_MODE) {
+  runWindowsPtyOwner();
+} else {
+  // Warm up Node's lazy process and stdio handles before comparing counts.
+  await run(false);
+  handleCount();
+  const baseline = resources();
+  const before = handleCount();
+  await assert.rejects(
+    spawnWindowsPty(entry, { command: join(entry, 'missing.exe'), args: [], options }),
+    /File not found|does not exist/i,
+  );
+  for (const stop of [false, true, false, false]) {
+    await run(stop);
+    assert.deepEqual(resources(), baseline);
+  }
+  const after = handleCount();
+  assert.ok(after <= before, `PTY handles increased from ${before} to ${after}`);
+  console.log('PTY drained', before, after);
+}

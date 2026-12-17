@@ -53,10 +53,10 @@ describe('claude appserver PTY child args', () => {
     () => {
       const probe = join(process.cwd(), 'tests', 'fixtures', 'windows-claude-pty.mjs');
       expect(
-        execFileSync(process.execPath, [probe], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }),
+        execFileSync(process.execPath, [probe], { encoding: 'utf8', windowsHide: true, timeout: 30_000 }),
       ).toContain('PTY drained');
     },
-    20_000,
+    35_000,
   );
 
   it('resumes existing sessions and carries bootstrap options at process start', () => {

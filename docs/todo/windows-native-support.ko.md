@@ -385,7 +385,7 @@ try {
 
 Windows x64에서 `@lydell/node-pty@1.2.0-beta.12`와 해당 플랫폼 바이너리를 별도 경로에 설치했다. 플러그인의 번들 구성과 기본 전송 방식인 print는 그대로다. [테스트 쓰기 보호 코드](../../vitest/coral-write-guard.cjs)가 경로 검사 중 `lstat`으로 ConPTY의 단일 클라이언트 파이프를 먼저 열어 실제 연결이 `EBUSY`로 실패했다. Windows 로컬 파이프는 파일 시스템의 심볼릭 링크 검사에서 제외했다.
 
-Windows PTY는 신호를 넘기는 종료 요청을 거부하므로 [Windows 종료 처리](../../src/providers/claude/appserver/windows-pty.ts)는 인자 없이 한 번만 `kill()`을 호출한다. 자식이 스스로 종료한 뒤에는 이미 반환된 PID로 콘솔을 조회하지 않도록 `kill()`을 호출하지 않는다. 종료 통지를 받으면 입력 파이프와 출력 워커를 정리한다. 이 버전에 공개된 정리 메서드가 없어 내부 `_agent`를 사용한다. 패키지 변경 시 [실제 ConPTY 검사](../../tests/fixtures/windows-claude-pty.mjs)를 다시 실행해야 한다.
+Windows PTY는 신호를 넘기는 종료 요청을 거부하므로 인자 없이 한 번만 `kill()`을 호출한다. 자식이 스스로 종료한 뒤에는 이미 반환된 PID로 콘솔을 조회하지 않도록 `kill()`을 호출하지 않는다. 이 단계에서는 종료 통지를 받으면 내부 `_agent`로 입력 파이프와 출력 워커를 정리했다. 22단계에서 이 내부 API 의존을 제거했다.
 
 검사는 자연 종료와 종료 요청을 한 부모 프로세스에서 연이어 실행한다. 각각 Node의 `PipeWrap`과 `MessagePort` 수가 원래 값으로 돌아오고 부모 프로세스가 스스로 종료되는지 확인한다. 별도 실험에서 수정한 종료 처리를 적용한 채 한 부모에서 `node --version`을 PTY로 다섯 번 실행했다. 자식이 스스로 종료한 뒤마다 가비지 수집을 실행했지만 부모의 Windows 전체 핸들 수는 193, 196, 199, 202, 205로 증가했다. 이 수치는 실제 Claude 세션에서 측정한 값과 구분해야 한다.
 
@@ -410,6 +410,23 @@ try {
     Remove-Item Env:CORAL_TEST_LIVE_CLAUDE_TUI, Env:CORAL_TEST_LIVE_CLAUDE_CONFIG, Env:CORAL_TEST_LIVE_CLAUDE_WORK, Env:CORAL_TEST_LIVE_CLAUDE_PTY -ErrorAction SilentlyContinue
 }
 ```
+
+### 22단계 — Claude TUI 자연 종료 후 Windows 핸들 누적 해결
+
+설치한 `@lydell/node-pty-win32-x64@1.2.0-beta.12`의 `conpty.node`와 원본 `node-pty@1.2.0-beta.12`의 같은 바이너리는 SHA-256이 일치했다. 원본 패키지의 `src/win/conpty.cc`에서 `SetupExitCallback`은 자식의 프로세스 핸들을 닫지만 가상 콘솔을 닫지 않는다. `ClosePseudoConsole`을 호출하는 `PtyKill`은 등록된 PTY ID가 필요하다. 자연 종료 통지를 받은 뒤 네이티브 종료 함수를 호출해도 핸들 증가가 그대로 재현됐다. 종료 전에 명시적으로 중단하면 수가 일정했다.
+
+[Windows PTY 처리](../../src/providers/claude/appserver/windows-pty.ts)는 대화형 Claude 한 프로세스마다 동일한 앱 서버 번들로 전용 Node 프로세스를 하나 시작한다. 이 프로세스는 기존 Windows Job Object에 속하며 PTY를 직접 연다. 입력과 출력은 IPC로 전달한다. 종료 코드 전송이 끝나면 전용 프로세스가 종료되어 Windows가 남은 핸들을 회수한다. 브로커는 전용 프로세스의 종료를 확인한 뒤 컨트롤러에 알린다. 이 방식은 활성 PTY당 Node 프로세스 하나의 메모리와 시작 시간이 추가된다. print와 다른 운영체제의 실행 경로, PTY 별도 설치 정책은 유지했다.
+
+Windows x64, Node 26.10.0에서 같은 부모가 PTY를 반복 실행한 뒤 부모의 `HandleCount`를 측정했다. 자연 종료에는 `node --version`을 사용했고 중단 검사에는 첫 출력 후 대기하는 Node 자식을 사용했다. 비교 기준은 각 실행 안에서의 증가량이다.
+
+| 실행 조건 | 순서대로 측정한 부모 핸들 수 |
+| --- | --- |
+| 기존 처리, 자연 종료 | 193, 196, 199, 202 |
+| 기존 처리, 자연 종료 통지 후 네이티브 종료 함수 호출 | 193, 196, 199, 202 |
+| 기존 처리, 실행 중 중단 요청 | 190, 190, 190, 190 |
+| 전용 프로세스 사용, 최종 번들에서 자연 종료 | 179, 179, 179, 179, 179, 179 |
+
+[회귀 검사](../../tests/fixtures/windows-claude-pty.mjs)는 실제 PTY에서 실행 파일 탐색 실패, 비정상 종료 코드 전달, 입력과 출력, 반복 중단 요청을 검사한다. 예열 후 자연 종료와 중단을 섞어 Node 리소스와 Windows 핸들 수를 비교한다. 별도 실험에서는 부모를 먼저 종료한 뒤 전용 프로세스와 PTY 자식의 종료를 확인했다. 실제 Claude Code로 21단계의 취소 및 재개 검사도 통과했다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
@@ -488,7 +505,7 @@ npm.cmd run test:store-reset:integration
 - Windows 구현 후보는 [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)다. 자식이 후손을 만들기 전에 그룹 소속을 확정하고, 실행 실패 시에도 남은 프로세스를 추적한다. CLI 종료 후 계속할 작업, coordinator 교체 때 인계할 provider, 즉시 회수할 작업별로 핸들 소유자와 종료 시점을 정의한다. 공유 provider에서 작업 하나를 취소해도 다른 세션이 살아 있어야 한다. 정상 종료 요청 → 기한 경과 후 강제 회수 → 후손 부재 확인을 검증한다.
 - [저장되는 실행 기록](../../src/store/provider-operation-record.ts#L96)에도 processGroupId가 있다. POSIX 그룹과 Windows 실행 단위를 구분할 수 있도록 기록 형식과 인계 프로토콜을 검토한다. 프로세스 내부의 핸들 숫자를 영속 식별자로 사용하지 않는다. 복구 권한을 증명하지 못한 작업은 사용자에게 정리 보류 상태로 남긴다.
 - [실행 명령 변환](../../src/infra/windows-shell.ts#L5)은 단순 명령에 .cmd를 붙이고 Windows 셸 여부 검사에서 .exe까지 거부한다. [Codex](../../src/providers/codex/execution-plan.ts#L235), [Claude](../../src/providers/claude/execution-plan.ts#L297), [Claude print](../../src/providers/claude/appserver/server.ts#L329)에 영향을 준다. 실제 설치된 .exe와 npm 래퍼를 구분하고 인자 배열, 프로필 환경변수, PATH 대소문자, 공백·한글·따옴표·셸 특수문자를 보존한다. 일괄 shell=true 전환은 피한다.
-- [Claude TUI](../../src/providers/claude/appserver/server.ts#L250)는 [별도 설치한 PTY](../configuration.md#L430)로 검사한다. 한 부모 프로세스에서 자연 종료가 반복될 때 네이티브 핸들 수가 증가하는 원인은 추가 확인이 필요하다.
+- [Claude TUI](../../src/providers/claude/appserver/server.ts#L250)는 [별도 설치한 PTY](../configuration.md#L430)로 검사한다. 패키지 변경 시 21단계의 실제 계정 검사와 22단계의 핸들 회귀 검사를 다시 실행한다.
 
 ## 6. 플러그인과 사용자가 보는 동작
 

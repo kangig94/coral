@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import process, { env as processEnv } from 'node:process';
 import type * as ClaudePty from '@lydell/node-pty';
 
@@ -27,7 +28,7 @@ import {
 import type { ProviderServerShutdownResult } from '../../contract.js';
 import type { JsonRpcRequest } from '../../../infra/json-rpc.js';
 import { buildClaudeChildEnv } from './child-env.js';
-import { windowsPtyLifetime } from './windows-pty.js';
+import { runWindowsPtyOwner, spawnWindowsPty, WINDOWS_PTY_MODE } from './windows-pty.js';
 import { createBrokerSession } from './broker-pool.js';
 import { PrintSessionController } from './print-controller.js';
 import { resolveClaudeTransportMode } from '../transport-mode.js';
@@ -251,14 +252,17 @@ export function createNodeClaudeChildFactory(
     }
     const env = buildClaudeChildEnv(options.env);
     const launch = resolveProviderLaunch(windowsCommandName('claude'), buildClaudeChildArgs(options), env, statSync);
-    const child = pty.spawn(launch.command, launch.args, {
+    const terminalOptions = {
       name: 'xterm-256color',
       cols: 120,
       rows: 30,
       cwd: options.cwd || undefined,
       env,
-    });
-    const windowsLifetime = process.platform === 'win32' ? windowsPtyLifetime(child) : null;
+    };
+    if (process.platform === 'win32') {
+      return spawnWindowsPty(fileURLToPath(import.meta.url), { ...launch, options: terminalOptions });
+    }
+    const child = pty.spawn(launch.command, launch.args, terminalOptions);
 
     const exitHandlers = new Set<
       (event: { code: number | null; signal: NodeJS.Signals | string | number | null; error?: Error }) => void
@@ -294,11 +298,7 @@ export function createNodeClaudeChildFactory(
 
     subscriptions.push(
       child.onExit((event) => {
-        try {
-          windowsLifetime?.closed();
-        } finally {
-          emitExit({ code: event.exitCode, signal: event.signal ?? null });
-        }
+        emitExit({ code: event.exitCode, signal: event.signal ?? null });
       }),
     );
 
@@ -307,8 +307,7 @@ export function createNodeClaudeChildFactory(
         child.write(data);
       },
       kill(signal?: NodeJS.Signals): void {
-        if (windowsLifetime) windowsLifetime.kill();
-        else child.kill(signal);
+        child.kill(signal);
       },
       onData(handler: (chunk: string) => void): () => void {
         dataHandlers.add(handler);
@@ -496,6 +495,10 @@ export function buildClaudePrintChildArgs(options: SpawnClaudePrintChildOptions)
 }
 
 function main(): void {
+  if (process.platform === 'win32' && process.argv[2] === WINDOWS_PTY_MODE) {
+    runWindowsPtyOwner();
+    return;
+  }
   if (process.argv.length === 3 && process.argv[2] === '--print-store-reset-build-identity') {
     const identity = resolveStrictBundleIdentity();
     if (!identity.ok) {
