@@ -3,45 +3,58 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exitIfChildProcess, exitIfWrongFlavor, readStdin, writeHookOutput } from './lib/hook-utils.mjs';
 import { bashPath, projectDirFromInput } from './lib/plugin-paths.mjs';
+import { rewritePowerShell } from './lib/powershell-rewrite.mjs';
 import { beginBgTask, recordCoralWait } from './lib/live-work-registry.mjs';
 import { isCoralOnlyCommand, textInvokesCoralCli, textInvokesCoralWait } from './lib/coral-invocation.mjs';
 exitIfChildProcess();
 exitIfWrongFlavor();
 
 const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const BRIDGE_DIR = bashPath(join(PLUGIN_ROOT, 'bridge'));
+const BRIDGE_DIR = join(PLUGIN_ROOT, 'bridge');
 
 function singleQuoted(value) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 // The active plugin's bridge goes first so it shadows any other coral-cli on PATH.
-const PATH_PREFIX = `export PATH=${singleQuoted(BRIDGE_DIR)}:"$PATH"`;
+const PATH_PREFIX = `export PATH=${singleQuoted(bashPath(BRIDGE_DIR))}:"$PATH"`;
+
+function rewriteBash(command, sessionId, requiresAllow) {
+  const autoApprove = isCoralOnlyCommand(command);
+  if (requiresAllow && !autoApprove) return null;
+  if (!textInvokesCoralCli(command)) return null;
+  const ownerPrefix = typeof sessionId === 'string' && sessionId.length > 0
+    ? `; CORAL_OWNER=\${CORAL_OWNER-${singleQuoted(sessionId)}}; export CORAL_OWNER`
+    : '';
+  return { command: `${PATH_PREFIX}${ownerPrefix}\n${command}`, autoApprove, wait: textInvokesCoralWait(command) };
+}
 
 // === Main I/O (fail-open) ===
 
 try {
   const input = JSON.parse(await readStdin());
 
-  if (input.hook_event_name !== 'PreToolUse' || input.tool_name !== 'Bash') {
-    process.exit(0);
-  }
+  if (input.hook_event_name !== 'PreToolUse') process.exit(0);
+  const requiresAllow = process.argv.includes('--codex-requires-allow');
+  // Codex reports unified exec as Bash even when its native shell is PowerShell.
+  const powershell = input.tool_name === 'PowerShell' ||
+    (input.tool_name === 'Bash' && requiresAllow && process.platform === 'win32');
+  if (!powershell && input.tool_name !== 'Bash') process.exit(0);
 
   const command = input.tool_input?.command;
   if (typeof command !== 'string') process.exit(0);
-  const autoApprove = isCoralOnlyCommand(command);
+  const rewrite = powershell
+    ? rewritePowerShell(command, BRIDGE_DIR, input.session_id, requiresAllow)
+    : rewriteBash(command, input.session_id, requiresAllow);
+  const autoApprove = rewrite?.autoApprove;
   // Codex rejects updatedInput without allow; mixed commands must retain normal permission checks.
-  if (process.argv.includes('--codex-requires-allow') && !autoApprove) process.exit(0);
+  if (requiresAllow && !autoApprove) process.exit(0);
 
   const updatedInput = { ...input.tool_input };
-  const invokesCoralCli = textInvokesCoralCli(command);
-  const ownerPrefix = typeof input.session_id === 'string' && input.session_id.length > 0
-    ? `; CORAL_OWNER=\${CORAL_OWNER-${singleQuoted(input.session_id)}}; export CORAL_OWNER`
-    : '';
-  let nextCommand = invokesCoralCli ? `${PATH_PREFIX}${ownerPrefix}\n${command}` : command;
-  let changed = invokesCoralCli;
+  let nextCommand = rewrite?.command ?? command;
+  let changed = !!rewrite;
 
-  if (textInvokesCoralWait(command)) {
+  if (rewrite?.wait) {
     try {
       recordCoralWait(projectDirFromInput(input), input.session_id);
     } catch {}
@@ -50,7 +63,7 @@ try {
   // Wrap any command that will actually run in the background so it records its
   // own start/liveness/exit in the live-work registry. Best-effort: beginBgTask
   // returns null (⇒ command left unwrapped) on invalid session or I/O error.
-  if (updatedInput.run_in_background === true) {
+  if (!powershell && updatedInput.run_in_background === true) {
     const bg = beginBgTask(projectDirFromInput(input), input.session_id);
     if (bg) {
       nextCommand = `${bg.wrapper}\n${nextCommand}`;
@@ -66,7 +79,7 @@ try {
       hookEventName: 'PreToolUse',
       ...(autoApprove ? {
         permissionDecision: 'allow',
-        permissionDecisionReason: 'bash auto-rewrite',
+        permissionDecisionReason: powershell ? 'PowerShell Coral CLI invocation' : 'bash auto-rewrite',
       } : {}),
       updatedInput,
     },

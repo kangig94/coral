@@ -101,9 +101,9 @@ describe('bash-rewrite.mjs', () => {
       const config = JSON.parse(readFileSync(join(process.cwd(), 'clients', 'hooks', `${host}.json`), 'utf8')) as {
         hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
       };
-      const command = config.hooks.PreToolUse.find((entry) => entry.matcher === 'Bash')?.hooks.find((hook) =>
-        hook.command.includes('/hooks/bash-rewrite.mjs'),
-      )?.command;
+      const command = config.hooks.PreToolUse.find(
+        (entry) => entry.matcher === (host === 'claude' ? 'Bash|PowerShell' : 'Bash'),
+      )?.hooks.find((hook) => hook.command.includes('/hooks/bash-rewrite.mjs'))?.command;
       expect(command).toBeDefined();
       expect(command?.includes('--codex-requires-allow')).toBe(host === 'codex');
     }
@@ -123,7 +123,12 @@ describe('bash-rewrite.mjs', () => {
     const result = runBashHook(command, { AI_AGENT: 'codex' }, ['--codex-requires-allow']);
     const output = expectBashRewriteOutput(result).hookSpecificOutput;
     expect(output.permissionDecision).toBe('allow');
-    expect(splitPrefix(output.updatedInput.command).rest).toBe(command);
+    if (process.platform === 'win32') {
+      expect(output.updatedInput.command).toContain("'jobs' 'list'");
+      expect(output.updatedInput.command).not.toContain('export PATH');
+    } else {
+      expect(splitPrefix(output.updatedInput.command).rest).toBe(command);
+    }
   });
 
   it('does not raise a delegation timeout because its prompt mentions a wait', () => {

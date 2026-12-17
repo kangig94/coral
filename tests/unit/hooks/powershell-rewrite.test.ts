@@ -1,0 +1,124 @@
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  BASH_REWRITE_HOOK,
+  cleanupFixtures,
+  createFixture,
+  expectBashRewriteOutput,
+  liveWorkBackgroundDir,
+  runHook,
+  type HookFixture,
+} from './_helpers.js';
+
+afterEach(cleanupFixtures);
+const sessionId = 'ps-session-1';
+
+function rewrite(fixture: HookFixture, command: string, codex = false, background = false, script = BASH_REWRITE_HOOK) {
+  return runHook(
+    script,
+    {
+      hook_event_name: 'PreToolUse',
+      tool_name: codex ? 'Bash' : 'PowerShell',
+      session_id: sessionId,
+      cwd: fixture.projectRoot,
+      tool_input: { command, timeout: 70000, description: 'list jobs', run_in_background: background },
+    },
+    {
+      CLAUDE_PROJECT_DIR: fixture.projectRoot,
+      CORAL_WORK_ROOT_OVERRIDE: fixture.workRoot,
+    },
+    codex ? ['--codex-requires-allow'] : [],
+  );
+}
+
+function install(fixture: HookFixture) {
+  const plugin = join(fixture.root, "한글 & $test 'active' #1");
+  cpSync(join(process.cwd(), 'clients', 'hooks'), join(plugin, 'hooks'), { recursive: true });
+  const bridge = join(plugin, 'bridge');
+  mkdirSync(bridge);
+  writeFileSync(
+    join(bridge, 'coral-cli'),
+    `
+    const assert = require('node:assert/strict');
+    assert.equal(process.env.PATH.split(';')[0], __dirname);
+    console.log(JSON.stringify({owner: process.env.CORAL_OWNER, args: process.argv.slice(2)}));
+  `,
+  );
+  return join(plugin, 'hooks', 'bash-rewrite.mjs');
+}
+
+function invoke(shell: string, command: string, owner?: string) {
+  return spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 8000,
+    env: { ...process.env, CORAL_OWNER: owner },
+  });
+}
+
+describe.runIf(process.platform === 'win32')('PowerShell PreToolUse', () => {
+  it.each(['pwsh.exe', 'powershell.exe'])(
+    'runs only the active CLI with literal arguments in %s',
+    (shell) => {
+      const fixture = createFixture();
+      const script = install(fixture);
+      for (const codex of [false, true]) {
+        const command = "coral-cli jobs list --mine 'a; $(echo unsafe) & it''s literal'";
+        const output = expectBashRewriteOutput(rewrite(fixture, command, codex, false, script)).hookSpecificOutput;
+        expect(output.permissionDecision).toBe('allow');
+        expect(output.updatedInput).toMatchObject({
+          timeout: 70000,
+          description: 'list jobs',
+          run_in_background: false,
+        });
+        const owner = codex ? 'inherited' : undefined;
+        const child = invoke(shell, output.updatedInput.command, owner);
+        expect(child.status, child.stderr).toBe(0);
+        expect(JSON.parse(child.stdout)).toEqual({
+          owner: owner ?? sessionId,
+          args: ['jobs', 'list', '--mine', "a; $(echo unsafe) & it's literal"],
+        });
+      }
+    },
+    20000,
+  );
+
+  it('does not authorize shell expressions, extra commands or redirection on Codex', () => {
+    const fixture = createFixture();
+    for (const suffix of [
+      '; Get-Date',
+      ' && whoami',
+      ' | Out-Null',
+      ' > file',
+      ' $(Get-Date)',
+      ' "$HOME"',
+      ' `n',
+      ' --% & echo hi',
+      '\nGet-Date',
+      ' \u2019; Get-Date; \u2019',
+    ]) {
+      const result = rewrite(fixture, 'coral-cli jobs wait one' + suffix, true, true);
+      expect(result.stdout, suffix).toBe('');
+    }
+    expect(existsSync(liveWorkBackgroundDir(fixture, sessionId))).toBe(false);
+  });
+
+  it('uses actual command positions, keeps normal permissions and records only real waits', () => {
+    const fixture = createFixture();
+    const guard = join(liveWorkBackgroundDir(fixture, sessionId), '..', 'job-guard.json');
+    expect(rewrite(fixture, 'Write-Output "coral-cli jobs wait fake"; # coral-cli jobs wait fake').stdout).toBe('');
+    expect(existsSync(guard)).toBe(false);
+    const script = install(fixture);
+    const command =
+      "Write-Verbose '🐚'; & coral-cli jobs wait real | ConvertFrom-Json | ForEach-Object { $_.args[-1] }";
+    const output = expectBashRewriteOutput(rewrite(fixture, command, false, false, script)).hookSpecificOutput;
+    expect(output).not.toHaveProperty('permissionDecision');
+    expect(JSON.parse(readFileSync(guard, 'utf8')).waitedAt).toBeGreaterThan(0);
+    const child = invoke('pwsh.exe', output.updatedInput.command);
+    expect(child.status, child.stderr).toBe(0);
+    expect(child.stdout.trim()).toBe('real');
+  }, 10000);
+});
