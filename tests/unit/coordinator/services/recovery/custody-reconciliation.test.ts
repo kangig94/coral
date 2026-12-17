@@ -401,6 +401,11 @@ it('reports first unreadable evidence with the final outcome at the end of a rep
 
 it('retains damage when a zero-allowance sweep resumes at its unchanged empty cursor', async () => {
   const f = createCustodyRetentionFixture(createRetentionFixture());
+  // Make valid IDs sort before drive-letter paths on Windows.
+  let sequence = 0;
+  const uuid = vi
+    .spyOn(f.runtime.ids, 'uuid')
+    .mockImplementation(() => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`);
   const logs: string[] = [];
   const pass = (canContinue: () => boolean) =>
     reconcileFinishedCustody({
@@ -437,6 +442,7 @@ it('retains damage when a zero-allowance sweep resumes at its unchanged empty cu
     expect(await pass(() => true)).toBe('');
     expect(logs).toHaveLength(2);
   } finally {
+    uuid.mockRestore();
     f.close();
   }
 });

@@ -57,6 +57,7 @@ jobs:
           tests/unit/store/protected-residue-lineage.test.ts
           tests/unit/coordinator/live/admission.test.ts
           tests/unit/coordinator/live/durable-transport-observer.test.ts
+          tests/unit/coordinator/services/recovery/custody-reconciliation.test.ts
           tests/unit/transport/canonical-work-dir.test.ts
           tests/unit/coordinator/live/durable-transport.test.ts
           tests/unit/jobs/shell/launch-quiesce.test.ts

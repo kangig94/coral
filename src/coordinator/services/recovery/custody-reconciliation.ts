@@ -455,11 +455,14 @@ export async function reconcileFinishedCustody(input: {
   };
   let completed = false;
   try {
-    for (const entry of [...entries].sort((left, right) =>
-      (left.kind === 'unreadable' ? left.path : left.intent.id).localeCompare(
-        right.kind === 'unreadable' ? right.path : right.intent.id,
-      ),
-    )) {
+    // Record every unreadable entry before the first budget check. Comparing
+    // absolute paths with UUIDs would make that depend on the drive letter.
+    const ordered = [...entries].sort((left, right) => {
+      if (left.kind === 'unreadable') return right.kind === 'unreadable' ? left.path.localeCompare(right.path) : -1;
+      if (right.kind === 'unreadable') return 1;
+      return left.intent.id.localeCompare(right.intent.id);
+    });
+    for (const entry of ordered) {
       if (entry.kind === 'unreadable') {
         outcomes?.push(custodyPassEntry(runDir, entry));
         continue;
