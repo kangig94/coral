@@ -35,27 +35,46 @@ function readProof(socket: Socket, receive: (bytes: Buffer) => void): void {
   read();
 }
 
-export function acceptRelayConnections(server: Server, secret: string, accept: (socket: Socket) => void): void {
+export function acceptRelayConnections(
+  server: Server,
+  secret: string,
+  accept: (socket: Socket) => void,
+  signal?: AbortSignal,
+): void {
   const pending = new Set<Socket>();
+  signal?.addEventListener(
+    'abort',
+    () => {
+      for (const socket of pending) socket.destroy();
+    },
+    { once: true },
+  );
   server.on('connection', (socket: Socket) => {
     const client = socket.remotePort;
     const local = socket.localPort;
-    if (!client || !local || socket.remoteAddress !== host || pending.size >= maxPending) {
+    if (signal?.aborted || !client || !local || socket.remoteAddress !== host || pending.size >= maxPending) {
       socket.destroy();
       return;
     }
     pending.add(socket);
     const drop = () => socket.destroy();
-    const release = () => pending.delete(socket);
+    const timeout = setTimeout(drop, deadline);
+    timeout.unref();
+    const release = () => {
+      clearTimeout(timeout);
+      pending.delete(socket);
+    };
     socket.once('close', release);
     socket.once('error', drop);
-    socket.setTimeout(deadline, drop);
     const nonce = randomBytes(32);
     socket.write(Buffer.concat([nonce, proof(secret, 'server', nonce, client, local)]));
     readProof(socket, (response) => {
-      if (!timingSafeEqual(response, proof(secret, 'relay', nonce, client, local))) return drop();
-      socket.setTimeout(0);
-      socket.off('timeout', drop);
+      if (
+        signal?.aborted ||
+        socket.destroyed ||
+        !timingSafeEqual(response, proof(secret, 'relay', nonce, client, local))
+      )
+        return drop();
       socket.off('error', drop);
       socket.off('close', release);
       release();
@@ -218,7 +237,7 @@ export function joinWindowsRelay(ticket: RelayTicket, routes: Route[], lost: () 
 }
 
 export async function startWindowsRelay(
-  routes: { path: string; server: Server; accept: (socket: Socket) => void }[],
+  routes: { path: string; server: Server; accept: (socket: Socket) => void; signal?: AbortSignal }[],
   executable: string,
   inherited?: RelayTicket,
 ): Promise<RelayLease | { kind: 'incumbent'; socketPath: string }> {
@@ -227,8 +246,8 @@ export async function startWindowsRelay(
     secret: randomBytes(32).toString('hex'),
   };
   const bound: Route[] = [];
-  for (const { server, accept, path } of routes) {
-    acceptRelayConnections(server, ticket.secret, accept);
+  for (const { server, accept, path, signal } of routes) {
+    acceptRelayConnections(server, ticket.secret, accept, signal);
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, host, () => {

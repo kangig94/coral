@@ -18,6 +18,29 @@ function close(server: Server): Promise<void> {
 }
 
 describe.runIf(process.platform === 'win32')('local Windows named pipe binding', () => {
+  it('closes half-authenticated loopback clients without waiting for their timeout', async () => {
+    const server = createServer({ pauseOnConnect: true });
+    const admission = new AbortController();
+    const accept = vi.fn((socket: Socket) => socket.destroy());
+    acceptRelayConnections(server, randomUUID(), accept, admission.signal);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing private listener');
+    const socket = createConnection(address.port, address.address);
+    try {
+      await once(socket, 'data');
+      const closed = new Promise<void>((resolve) => socket.once('close', resolve));
+      socket.on('error', () => socket.destroy());
+      admission.abort();
+      await Promise.all([closed, close(server)]);
+      expect(accept).not.toHaveBeenCalled();
+    } finally {
+      socket.destroy();
+      await close(server);
+    }
+  }, 2000);
+
   it('does not deliver unauthenticated loopback connections to Coral', async () => {
     const accept = vi.fn((socket: Socket) => socket.destroy());
     const server = createServer({ pauseOnConnect: true });

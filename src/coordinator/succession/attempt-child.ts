@@ -241,10 +241,13 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
       return channelState.stopForwarding;
     },
     drainIncumbentConnections: async (current, timeoutMs) => {
+      // A socket with a partial first frame still belongs to the incumbent
+      // until its original deadline. Only then start the final send budget.
+      if (current.relay)
+        await Promise.all(listeningClaim(current).map(({ listener }) => listener.resumeConnections?.()));
       const drain = async (): Promise<void> => {
         await Promise.all(
           listeningClaim(current).map((entry) => {
-            if (current.relay) entry.listener.resumeConnections?.();
             const drainConnections = entry.listener.drainConnections;
             if (drainConnections === undefined) throw new Error('IPC listener cannot drain open connections');
             return drainConnections();

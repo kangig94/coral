@@ -32,14 +32,16 @@ export function createFailedCommitWindow(
     retry: AttemptRetry,
   ): Promise<CommitOutcome> {
     const { attempt, preparation } = window;
-    window.stopForwarding();
-    state.stopWindowForwarding = null;
     if (window.writer !== null) ports.setLaunchFenceActive(true);
     const refusal = await successorServesBeforeRefusal(window);
     if (refusal === 'serving') return { kind: 'serving', attempt };
     if (refusal === 'unresolved') {
       return { kind: 'unresolved', attempt, reason: 'Failed successor could not be durably refused.' };
     }
+    // The successor can win the durable serving race after the first
+    // observation. Never dispatch its parked frames on the old writer.
+    window.stopForwarding();
+    state.stopWindowForwarding = null;
     ports.waitHandover.renew();
 
     const reason = formatError(failure);

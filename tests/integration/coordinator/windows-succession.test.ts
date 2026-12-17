@@ -134,7 +134,8 @@ it.runIf(process.platform === 'win32').each(['success', 'open failure', 'release
       );
       while (Date.now() < end) {
         const index = probes.length;
-        probes.push(health(first, 650).catch((error: Error) => index + '/' + probes.length + ' ' + error.message));
+        const splitMs = scenario === 'success' && index % 4 === 0 ? 3200 : 650;
+        probes.push(health(first, splitMs).catch((error: Error) => index + '/' + probes.length + ' ' + error.message));
         if (existsSync(intent)) {
           const state = JSON.parse(readFileSync(intent, 'utf8'));
           if (
