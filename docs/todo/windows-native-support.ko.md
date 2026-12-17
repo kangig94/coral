@@ -238,6 +238,25 @@ node scripts/check-windows-backend.mjs --supervisor-hang
 
 Windows PowerShell에서 두 차례 실험했다. 대체 supervisor의 이벤트 루프를 멈춘 뒤 첫 빌드에서 662초, 최종 빌드에서 663초 후 해당 프로세스가 종료됐다. 두 경우 모두 새 supervisor가 같은 coordinator를 이어받았고 PID와 인스턴스 ID, 공개 파이프 주소가 유지됐다. 최종 빌드는 무응답 632초 시점에도 상태 요청에 응답했다.
 
+### 6단계 — 실행 중인 Codex 작업과 provider 호스트 인계
+
+Windows PowerShell과 Node 26에서 실제 supervisor, coordinator 두 빌드, guardian, reaper, proxy와 CLI를 실행했다. Codex 자리는 [기존의 로컬 app-server](../../tests/fixtures/transfer-codex-appserver.cjs)를 호출하는 테스트용 `codex.exe`로 대체했다. 이 테스트는 Windows의 .NET Framework C# 컴파일러를 사용한다. 외부 모델이나 실제 계정은 사용하지 않는다.
+
+- [사전 검사와 실행](../../src/infra/windows-shell.ts)은 전달받은 PATH의 절대 경로에서 네이티브 실행 파일을 찾는다. 사용자의 작업 폴더를 암묵적으로 먼저 검색하지 않는다. 셸을 열지 않으며 npm의 `.cmd` 전용 설치는 아직 지원하지 않는다.
+- guardian, reaper, proxy는 각자 사용자 SID, 실행 디렉터리, 역할과 인스턴스로 구분한 [이름 있는 파이프](../../src/infra/windows-coordinator-pipe.ts)를 쓴다. 제어 정보와 인계 비밀을 쓰기 전에 실행 디렉터리의 ACL을 설정하고, 캡슐을 읽을 때 소유자와 접근 권한을 다시 확인한다.
+- guardian은 provider 작업을 허용하기 전에 [Windows Job Object](../../src/infra/windows-provider-job.ts)에 proxy를 넣는다. Windows PowerShell의 Add-Type으로 Win32 API를 호출한다. 프로세스 핸들에서 생성 시각까지 대조하고 guardian과 reaper가 각각 상속 불가 핸들 하나를 보유한다. coordinator 교체에는 영향을 받지 않는다. 둘 다 사라지면 [마지막 핸들이 닫힐 때 종료하는 설정](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)이 후손까지 회수한다. 정상 회수 시에는 Job의 활성 프로세스 수와 기록된 프로세스들의 부재를 확인한다.
+- [인계 검사](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 이전 coordinator의 종료, 두 의무의 인수, 제어 빌드 변경과 호스트 빌드 유지, 관리 프로세스 세 개와 테스트 서버의 PID 및 생성 시각 유지를 확인한다. 기존 `jobs wait --verbose`에서 전환 전후 메시지를 받고 첫 실행의 결과 파일과 완료 상태를 확인한다. Windows에서는 테스트 강제 정리 전에 백엔드를 종료하고 해당 프로세스들이 사라질 때까지 기다린다.
+- [후손 회수 검사](../../tests/integration/provider-proxy/windows-job.test.ts)는 생성 시각 불일치와 중복 연결을 거부하는지, guardian만 사라져도 proxy가 유지되는지 확인한다. proxy가 먼저 사라진 뒤 남은 후손의 명시적 회수와 두 관리 프로세스 손실에 따른 자동 회수를 따로 검증한다.
+
+빌드 후 Windows CI와 같은 순서로 아래 검사를 실행한다.
+
+```powershell
+npm exec -- vitest run --config vitest/integration.ts tests/integration/provider-proxy/windows-job.test.ts
+npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts
+```
+
+실제 Codex·Claude 설치, 공유 호스트의 개별 취소와 재개, 인계 중 장애와 복구, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증과 구현이 필요하다.
+
 ## 변경 전 재현 결과 (285b8b96)
 
 원본 작업 트리와 사용자 상태를 보호하기 위해 임시 복제본을 사용했다. CLI 실험은 USERPROFILE, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR을 임시 경로로 분리했다.
@@ -309,7 +328,7 @@ npm.cmd run test:store-reset:integration
 
 ## 5. Provider와 장기 작업의 생명주기
 
-기동 이후의 차단 지점은 소스에서 확인했다. 실제 모델을 호출하는 종단 간 실행은 백엔드 기동 실패로 검증하지 못했다.
+아래는 최초 조사 시 확인한 제약과 검증 항목이다. 현재 proxy를 통한 인계와 Windows 호스트 회수 결과는 위 6단계에 기록했다.
 
 - [provider 서버 실행](../../src/coordinator/live/admission.ts#L567)은 [POSIX 프로세스 그룹 지원 검사](../../src/providers/host-admission.ts#L157)에서 막힌다. 장기 작업은 [부모](../../src/runtime/real.ts#L886)와 [wrapper](../../src/runtime/durable-cli-wrapper.ts#L623)가 각각 Windows를 거부한다. [프로세스 그룹 검증](../../src/infra/process-containment.ts#L278)과 [종료](../../src/infra/process-supervision.ts#L75)는 그룹 리더 PID와 음수 PID에 의존한다.
 - Windows 구현 후보는 [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)다. 자식이 후손을 만들기 전에 그룹 소속을 확정하고, 실행 실패 시에도 남은 프로세스를 추적한다. CLI 종료 후 계속할 작업, coordinator 교체 때 인계할 provider, 즉시 회수할 작업별로 핸들 소유자와 종료 시점을 정의한다. 공유 provider에서 작업 하나를 취소해도 다른 세션이 살아 있어야 한다. 정상 종료 요청 → 기한 경과 후 강제 회수 → 후손 부재 확인을 검증한다.
