@@ -4,6 +4,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { renderJobsOperatorCommand } from '#src/cli/format/jobs.js';
+
 // @ts-expect-error — the plugin registry is plain Node ESM.
 import { hasLiveWork } from '../../../clients/hooks/lib/live-work-registry.mjs';
 
@@ -63,6 +65,17 @@ function invoke(shell: string, command: string, owner?: string) {
     env: { ...process.env, CORAL_OWNER: owner },
   });
 }
+
+it('accepts literal input assignments without authorizing expressions or additional statements', () => {
+  const fixture = createFixture();
+  const command = "coral-cli jobs send job-1 --input=-n --input='two words' --input=a=b";
+  expect(expectBashRewriteOutput(rewrite(fixture, command)).hookSpecificOutput.permissionDecision).toBe('allow');
+  for (const suffix of ['$(Get-Date)', '"$HOME"', "'ok'; Get-Date", "'ok'| Out-Null"]) {
+    const result = rewrite(fixture, 'coral-cli jobs send job-1 --input=' + suffix);
+    if (result.stdout)
+      expect(expectBashRewriteOutput(result).hookSpecificOutput).not.toHaveProperty('permissionDecision');
+  }
+});
 
 describe.runIf(process.platform === 'win32')('PowerShell PreToolUse', () => {
   it.each(['sync', 'async'])(
@@ -193,6 +206,49 @@ describe.runIf(process.platform === 'win32')('PowerShell PreToolUse', () => {
       }
     },
     20000,
+  );
+
+  it.each(['pwsh.exe', 'powershell.exe'])(
+    'round-trips generated operator commands and legacy native arguments through Codex on %s',
+    (shell) => {
+      const fixture = createFixture();
+      const script = install(fixture);
+      for (const inputTokens of [
+        ['-n', 'two words', 'a=b'],
+        ['a=b', '{"key":"value"}', '', 'C:\\two words\\'],
+      ]) {
+        const command = renderJobsOperatorCommand({ kind: 'send-job', jobId: 'job-1', inputTokens });
+        const output = expectBashRewriteOutput(rewrite(fixture, command, true, false, script)).hookSpecificOutput;
+        expect(output.permissionDecision).toBe('allow');
+        const result = invoke(shell, output.updatedInput.command);
+        expect(result.status, result.stderr).toBe(0);
+        const expected =
+          inputTokens[0] === '-n' ? inputTokens.map((value) => '--input=' + value) : ['-i', ...inputTokens];
+        expect(JSON.parse(result.stdout).args).toEqual(['jobs', 'send', 'job-1', ...expected]);
+      }
+    },
+    15000,
+  );
+
+  it.each(['pwsh.exe', 'powershell.exe'])(
+    'preserves script prologues before background tracking and mixed commands on %s',
+    (shell) => {
+      const fixture = createFixture();
+      const script = install(fixture);
+      const header = "# initial comment\nusing namespace System.Text\nparam($name = 'demo')\n";
+      for (const background of [true, false]) {
+        const command = header + (background ? '[StringBuilder]::new($name).ToString()' : 'coral-cli jobs wait $name');
+        const output = expectBashRewriteOutput(rewrite(fixture, command, false, background, script)).hookSpecificOutput;
+        expect(output).not.toHaveProperty('permissionDecision');
+        const result = invoke(shell, output.updatedInput.command);
+        expect(result.status, result.stderr).toBe(0);
+        expect(background ? result.stdout.trim() : JSON.parse(result.stdout).args.at(-1)).toBe('demo');
+      }
+      const entries = readdirSync(liveWorkBackgroundDir(fixture, sessionId));
+      expect(entries.filter((name) => name.endsWith('.launched'))).toHaveLength(1);
+      expect(entries.filter((name) => name.endsWith('.exited.0'))).toHaveLength(1);
+    },
+    15000,
   );
 
   it('does not authorize shell expressions, extra commands or redirection on Codex', () => {

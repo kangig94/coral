@@ -13,17 +13,29 @@ function quote(value) {
 function literalInvocation(command) {
   const head = /^[ \t]*coral-cli(?=[ \t]|$)/iu.exec(command);
   if (!head || /[\0\r\n\u2018-\u201f]/u.test(command)) return null;
-  const word = /[ \t]+(?:([a-zA-Z0-9_.:\/\\+-]+)|'((?:[^']|'')*)'|"([^"$\x60]*)")(?=[ \t]|$)/uy;
+  const word = /[ \t]+(--input=)?(?:([a-zA-Z0-9_.:\/\\+=-]+)|'((?:[^']|'')*)'|"([^"$\x60]*)")(?=[ \t]|$)/uy;
   const args = [];
   let index = head[0].length;
   while (index < command.length) {
     word.lastIndex = index;
     const match = word.exec(command);
     if (!match) return /^[ \t]+$/u.test(command.slice(index)) ? args : null;
-    args.push(match[1] ?? match[2]?.replaceAll("''", "'") ?? match[3]);
+    args.push((match[1] ?? '') + (match[2] ?? match[3]?.replaceAll("''", "'") ?? match[4]));
     index = word.lastIndex;
   }
   return args;
+}
+
+// Windows PowerShell's legacy native argument passing can drop empty strings,
+// embedded quotes and trailing backslashes in paths with spaces. Keep ordinary
+// commands readable and send fragile argv through one ASCII argument to Node.
+function invokeLiteral(bridge, cli, args) {
+  if (!args.some((arg) => !arg || arg.includes('"') || (/\s/u.test(arg) && arg.endsWith('\\')))) {
+    return ['&', cli, ...args.map(quote)].join(' ');
+  }
+  const restore = "process.argv.splice(2,1,...JSON.parse(Buffer.from(process.argv[2],'base64')));require('node:module').runMain()";
+  const data = Buffer.from(JSON.stringify(args)).toString('base64');
+  return ['&', quote(process.execPath), '-e', quote(restore), '--', quote(join(bridge, 'coral-cli')), quote(data)].join(' ');
 }
 
 // Mixed commands retain the host's permission check. Inspect them as data
@@ -36,6 +48,12 @@ $tree = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$token
 # The Windows parser still emits both pipelines of a PowerShell 7 && or || chain.
 foreach ($err in $errors) {
   if ($err.ErrorId -ne 'InvalidEndOfLine' -or $err.Extent.Text -notin '&&','||') { exit 1 }
+}
+# using and param must precede all executable statements. Preserve the
+# original prologue, including comments, before inserting any instrumentation.
+if ($tree.UsingStatements.Count -or $tree.ParamBlock) {
+  $start = if ($tree.EndBlock.Statements.Count) { $tree.EndBlock.Statements[0].Extent.StartOffset } else { $source.Length }
+  [Console]::WriteLine(('body {0}' -f $start))
 }
 $commands = $tree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]}, $true)
 foreach ($node in $commands) {
@@ -59,7 +77,7 @@ function inspectScript(command) {
     windowsHide: true,
     timeout: 1500,
   });
-  return result.status === 0 ? result.stdout : '';
+  return result.status === 0 ? result.stdout : null;
 }
 
 export function rewritePowerShell(command, bridge, sessionId, requiresAllow, backgroundProject) {
@@ -67,6 +85,10 @@ export function rewritePowerShell(command, bridge, sessionId, requiresAllow, bac
   const args = literalInvocation(command);
   if (!args && requiresAllow) return null;
 
+  const tree = !args && /coral-cli|\b(?:exit|using|param)\b/iu.test(command) ? inspectScript(command) : '';
+  if (tree === null) return null;
+  const body = Number(/^body (\d+)$/m.exec(tree)?.[1] ?? 0);
+  const prologue = command.slice(0, body);
   const task = backgroundProject && reserveBgTask(backgroundProject, sessionId);
   const cli = quote(process.execPath) + ' ' + quote(join(bridge, 'coral-cli'));
   const prefix = ['$env:PATH = ' + quote(bridge + delimiter) + ' + $env:PATH'];
@@ -77,12 +99,12 @@ export function rewritePowerShell(command, bridge, sessionId, requiresAllow, bac
   let invokesCli = !!args;
   if (args) {
     wait = args[0] === 'jobs' && args[1] === 'wait';
-    command = ['&', cli, ...args.map(quote)].join(' ');
+    command = invokeLiteral(bridge, cli, args);
   } else {
-    const tree = /coral-cli|\bexit\b/iu.test(command) ? inspectScript(command) : '';
     const edits = [];
     for (const [, offset, called, waits] of tree.matchAll(/^(\d+) ([01]) ([01])$/gm)) {
       const start = Number(offset);
+      if (start < body) continue;
       if (command.slice(start, start + 9).toLowerCase() !== 'coral-cli') return null;
       edits.push({ start, end: start + 9, text: (called === '1' ? '' : '& ') + cli });
       invokesCli = true;
@@ -94,6 +116,7 @@ export function rewritePowerShell(command, bridge, sessionId, requiresAllow, bac
     if (task) {
       for (const [, from, to] of tree.matchAll(/^exit (\d+) (\d+)$/gm)) {
         const start = Number(from);
+        if (start < body) continue;
         const end = Number(to);
         if (start === end) {
           edits.push({ start, end, text: ' ($__coralCode = 0)' });
@@ -108,8 +131,10 @@ export function rewritePowerShell(command, bridge, sessionId, requiresAllow, bac
       command = command.slice(0, start) + text + command.slice(end);
     }
   }
+  command = command.slice(body);
   if (invokesCli) command = [...prefix, command].join('\n');
   if (task) command = wrapBackground(command, task);
+  if (prologue) command = prologue + '\n' + command;
   return { command, wait, autoApprove: !!args };
 }
 
