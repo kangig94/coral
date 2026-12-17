@@ -242,7 +242,7 @@ Windows PowerShell에서 두 차례 실험했다. 대체 supervisor의 이벤트
 
 Windows PowerShell과 Node 26에서 실제 supervisor, coordinator 두 빌드, guardian, reaper, proxy와 CLI를 실행했다. Codex 자리는 [기존의 로컬 app-server](../../tests/fixtures/transfer-codex-appserver.cjs)를 호출하는 테스트용 `codex.exe`로 대체했다. 이 테스트는 Windows의 .NET Framework C# 컴파일러를 사용한다. 외부 모델이나 실제 계정은 사용하지 않는다.
 
-- [사전 검사와 실행](../../src/infra/windows-shell.ts)은 전달받은 PATH의 절대 경로에서 네이티브 실행 파일을 찾는다. 사용자의 작업 폴더를 암묵적으로 먼저 검색하지 않는다. 셸을 열지 않으며 npm의 `.cmd` 전용 설치는 아직 지원하지 않는다.
+- [사전 검사와 실행](../../src/infra/windows-shell.ts)은 전달받은 PATH의 절대 경로에서 실행 파일을 찾는다. 사용자의 작업 폴더를 암묵적으로 먼저 검색하지 않는다. npm 설치 지원 범위는 아래 7단계에 기록했다.
 - guardian, reaper, proxy는 각자 사용자 SID, 실행 디렉터리, 역할과 인스턴스로 구분한 [이름 있는 파이프](../../src/infra/windows-coordinator-pipe.ts)를 쓴다. 제어 정보와 인계 비밀을 쓰기 전에 실행 디렉터리의 ACL을 설정하고, 캡슐을 읽을 때 소유자와 접근 권한을 다시 확인한다.
 - guardian은 provider 작업을 허용하기 전에 [Windows Job Object](../../src/infra/windows-provider-job.ts)에 proxy를 넣는다. Windows PowerShell의 Add-Type으로 Win32 API를 호출한다. 프로세스 핸들에서 생성 시각까지 대조하고 guardian과 reaper가 각각 상속 불가 핸들 하나를 보유한다. coordinator 교체에는 영향을 받지 않는다. 둘 다 사라지면 [마지막 핸들이 닫힐 때 종료하는 설정](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)이 후손까지 회수한다. 정상 회수 시에는 Job의 활성 프로세스 수와 기록된 프로세스들의 부재를 확인한다.
 - [인계 검사](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 이전 coordinator의 종료, 두 의무의 인수, 제어 빌드 변경과 호스트 빌드 유지, 관리 프로세스 세 개와 테스트 서버의 PID 및 생성 시각 유지를 확인한다. 기존 `jobs wait --verbose`에서 전환 전후 메시지를 받고 첫 실행의 결과 파일과 완료 상태를 확인한다. Windows에서는 테스트 강제 정리 전에 백엔드를 종료하고 해당 프로세스들이 사라질 때까지 기다린다.
@@ -255,7 +255,19 @@ npm exec -- vitest run --config vitest/integration.ts tests/integration/provider
 npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts
 ```
 
-실제 Codex·Claude 설치, 공유 호스트의 개별 취소와 재개, 인계 중 장애와 복구, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증과 구현이 필요하다.
+### 7단계 — 실제 Codex 실행, 취소와 대화 재개
+
+PowerShell에서 Node 26.10.0과 Codex CLI 0.177.3을 사용했다. 설치된 네이티브 `codex.exe`와 임시 폴더에 npm으로 설치한 같은 버전의 `@openai/codex`를 각각 확인했다. npm 실험에서는 네이티브 설치 디렉터리를 PATH에서 제외했다. 두 실험 모두 기존 로그인 프로필을 사용했으며 Coral 데이터와 작업 폴더는 임시 디렉터리로 분리했다.
+
+1. 빈 작업 폴더에서 `coral-cli codex -i`로 짧은 문자열을 요청하고 첫 실행의 완료를 확인했다.
+2. 같은 작업 ID로 `jobs send`를 실행했다. `Turn started`를 확인한 뒤 `jobs abort`로 중단했고 `jobs wait`에서 `Turn interrupted`와 `aborted`를 확인했다.
+3. 같은 작업에 `jobs send`로 첫 답변을 다시 요청했다. 세 실행의 스레드 ID가 같았고 첫 번째와 세 번째 결과 파일에 같은 답변이 있었다. `jobs detail`에 세 실행이 `completed`, `aborted`, `completed` 순서로 남았다.
+
+실행 파일을 찾을 때 각 PATH 디렉터리에서 `codex.exe`를 먼저 확인한다. `codex.cmd`가 있으면 npm 전역 설치 디렉터리 또는 프로젝트의 `node_modules/.bin`에 대응하는 `@openai/codex/bin/codex.js`를 찾아 Coral을 실행한 Node로 호출한다. 사전 검사와 app-server에 같은 규칙을 적용한다. 임의의 배치 파일이나 PowerShell 스크립트는 실행하지 않는다.
+
+Windows CI는 [로컬 서버를 사용한 취소·재개 검사](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)에서 한글, 공백, `&`가 있는 npm 전역 설치 경로와 실행 시 실패하는 배치 파일을 사용한다. 실제 계정과 네트워크가 필요 없다. 테스트 서버는 선택한 프로필에 대화 기록 파일을 남기며 재개 요청의 스레드 ID를 기록한다. 실제 npm 패키지로 모델을 호출한 실험은 프로젝트 로컬 설치에서 수행했다.
+
+실제 모델 호출 중 coordinator 교체, 공유 호스트에서 한 작업만 취소할 때 다른 작업의 유지, Claude 실행, 인계 중 장애와 복구, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증과 구현이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
