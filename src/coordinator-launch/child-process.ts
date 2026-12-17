@@ -29,6 +29,31 @@ export type RunningChild = Readonly<{
   manifest: StrictBundleManifest;
 }>;
 
+// Node maps SIGTERM to immediate termination on Windows. Keep a separate
+// deadline for a child that never reached retirement-pipe setup. Only the
+// original ChildProcess handle can be used for that fallback.
+const unavailableSince = new WeakMap<ChildProcess, number>();
+
+export function signalOwnedChild(
+  child: ChildProcess,
+  launchId: string,
+  identity: LaunchProcess,
+  signal: 'SIGTERM' | 'SIGKILL',
+  graceMs: number,
+): 'SIGTERM' | 'SIGKILL' | null {
+  if (process.platform !== 'win32' || signal === 'SIGKILL') return child.kill(signal) ? signal : null;
+  if (child.pid !== identity.pid || child.exitCode !== null || child.signalCode !== null) return null;
+  if (signalWindowsCoordinator(launchId, identity, 'SIGTERM')) {
+    unavailableSince.delete(child);
+    return 'SIGTERM';
+  }
+  const now = performance.now();
+  const since = unavailableSince.get(child) ?? now;
+  unavailableSince.set(child, since);
+  if (now - since < graceMs) return null;
+  return child.kill('SIGKILL') ? 'SIGKILL' : null;
+}
+
 export function retireOwnedChild(
   record: SupervisorLaunchMemory,
   owner: OwnerHandle,
@@ -44,8 +69,11 @@ export function retireOwnedChild(
     if (
       terminationCommitted(record, owner.current, reservation, running.identity) &&
       probeProcessIncarnation(running.identity.pid) === running.identity.incarnation
-    )
-      if (running.child.kill('SIGTERM')) record.recordTerminationDelivery(owner.current, reservation, 'SIGTERM');
+    ) {
+      const sent = signalOwnedChild(running.child, reservation.id, running.identity, 'SIGTERM', graceMs);
+      if (sent) record.recordTerminationDelivery(owner.current, reservation, sent);
+      else record.holdSignalRefusal(owner.current, reservation, running.identity);
+    }
   } catch {
     return;
   }
@@ -200,8 +228,9 @@ export function spawnAdmittedChild(
       const signal = current?.termDelivered === true ? 'SIGKILL' : 'SIGTERM';
       if (signal === 'SIGKILL' && !record.terminationGraceElapsed(reservation)) return;
       try {
-        if (child.kill(signal)) {
-          record.recordTerminationDelivery(owner, reservation, signal);
+        const sent = signalOwnedChild(child, reservation.id, identity, signal, SENTINEL_TIMING.graceMs);
+        if (sent) {
+          record.recordTerminationDelivery(owner, reservation, sent);
           record.clearSignalRefusal(reservation);
         } else record.holdSignalRefusal(owner, reservation, identity);
       } catch {

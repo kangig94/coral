@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
+import { signalOwnedChild } from '#src/coordinator-launch/child-process.js';
 import { listenForWindowsRetirement, signalWindowsCoordinator } from '#src/infra/windows-coordinator-retirement.js';
 import { coordinatorPaths } from '#src/infra/path/coordinator.js';
 import { windowsCoordinatorPipe } from '#src/infra/windows-coordinator-pipe.js';
@@ -125,7 +126,9 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
     const server = await listenForWindowsRetirement(id, incarnation, retire);
     try {
       expect(signalWindowsCoordinator(randomUUID(), self, 'SIGTERM')).toBe(false);
-      expect(signalWindowsCoordinator(id, self, 'SIGTERM')).toBe(true);
+      const owned = { pid: self.pid, exitCode: null, signalCode: null, kill: vi.fn() };
+      expect(signalOwnedChild(owned as unknown as ChildProcess, id, self, 'SIGTERM', 100)).toBe('SIGTERM');
+      expect(owned.kill).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
       expect(signalWindowsCoordinator(id, self, 'SIGTERM')).toBe(true);
     } finally {
@@ -133,6 +136,27 @@ describe.runIf(process.platform === 'win32')('local Windows named pipe binding',
     }
     expect(retire).toHaveBeenCalledOnce();
     expect(signalWindowsCoordinator(id, self, 'SIGTERM')).toBe(false);
+  });
+
+  it('allows an owned child time to initialize the retirement pipe before forced termination', () => {
+    const incarnation = probeProcessIncarnation(process.pid);
+    if (!incarnation) throw new Error('Missing own incarnation');
+    const identity = { pid: process.pid, incarnation };
+    const kill = vi.fn(() => true);
+    const owned = { pid: process.pid, exitCode: null, signalCode: null, kill } as unknown as ChildProcess;
+    const id = randomUUID();
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      expect(signalOwnedChild(owned, id, identity, 'SIGTERM', 1000)).toBeNull();
+      vi.advanceTimersByTime(999);
+      expect(signalOwnedChild(owned, id, identity, 'SIGTERM', 1000)).toBeNull();
+      expect(kill).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(signalOwnedChild(owned, id, identity, 'SIGTERM', 1000)).toBe('SIGKILL');
+      expect(kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses a reused PID and terminates only the process with the matching FILETIME', async () => {
