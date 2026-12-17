@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 
@@ -73,8 +74,6 @@ type TransferWorld = Readonly<{
   env: Record<string, string>;
 }>;
 
-// A native entry point exercises the same executable resolution as a Windows install.
-// Inherit the JSON-RPC streams and keep the extra child alive until the gated turn exits.
 function installCodexFixture(bin: string, installation: 'native' | 'npm'): void {
   const fixture = join(process.cwd(), 'tests', 'fixtures', 'transfer-codex-appserver.cjs');
   if (installation === 'npm') {
@@ -90,16 +89,23 @@ function installCodexFixture(bin: string, installation: 'native' | 'npm'): void 
     chmodSync(join(bin, 'codex'), 0o755);
     return;
   }
-  const source = join(bin, 'codex.cs');
+  installWindowsFixture(bin, 'codex', fixture);
+}
+
+// Forward the original argument tail without reparsing or invoking a shell. Both
+// protocols use the inherited streams, and the native entry waits for its child.
+function installWindowsFixture(bin: string, name: 'codex' | 'claude', fixture: string): void {
+  const source = join(bin, name + '.cs');
   writeFileSync(
     source,
     `using System;
 using System.Diagnostics;
-class Codex {
-  static int Main(string[] args) {
-    if (args.Length == 0 || args[0] != "app-server") return 1;
-    var info = new ProcessStartInfo(@"${process.execPath}", @"""${fixture}"" app-server" +
-      (Array.IndexOf(args, "--help") >= 0 ? " --help" : ""));
+class Provider {
+  static int Main() {
+    var command = Environment.CommandLine;
+    var end = command[0] == '"' ? command.IndexOf('"', 1) + 1 : command.IndexOf(' ');
+    var info = new ProcessStartInfo(@"${process.execPath}", @"""${fixture}""" +
+      (end < 0 ? "" : command.Substring(end)));
     info.UseShellExecute = false;
     using (var server = Process.Start(info)) {
       server.WaitForExit();
@@ -111,12 +117,12 @@ class Codex {
   );
   execFileSync(
     join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    ['/nologo', '/codepage:65001', '/target:exe', '/out:' + join(bin, 'codex.exe'), source],
+    ['/nologo', '/codepage:65001', '/target:exe', '/out:' + join(bin, name + '.exe'), source],
     { windowsHide: true },
   );
 }
 
-function createTransferWorld(installation: 'native' | 'npm' = 'native'): TransferWorld {
+function createTransferWorld(installation: 'native' | 'npm' | 'claude' = 'native'): TransferWorld {
   const home = mkdtempSync(join(tmpdir(), 'coral-host-transfer-home-'));
   const projectRoot = mkdtempSync(join(tmpdir(), 'coral-host-transfer-work-'));
   roots.push(home, projectRoot);
@@ -124,13 +130,17 @@ function createTransferWorld(installation: 'native' | 'npm' = 'native'): Transfe
   mkdirSync(binDir);
   mkdirSync(join(home, '.claude'));
   mkdirSync(join(home, '.codex'));
-  const state = join(home, '.fake-codex-state');
+  const state = join(home, installation === 'claude' ? '.fake-claude-state' : '.fake-codex-state');
   mkdirSync(state);
-  writeFileSync(
-    join(home, '.codex', 'auth.json'),
-    JSON.stringify({ tokens: { access_token: 'fake-access-token', account_id: 'fake-account-id' } }),
-  );
-  installCodexFixture(binDir, installation);
+  if (installation === 'claude') {
+    installWindowsFixture(binDir, 'claude', join(process.cwd(), 'tests', 'fixtures', 'transfer-claude-print.cjs'));
+  } else {
+    writeFileSync(
+      join(home, '.codex', 'auth.json'),
+      JSON.stringify({ tokens: { access_token: 'fake-access-token', account_id: 'fake-account-id' } }),
+    );
+    installCodexFixture(binDir, installation);
+  }
   const prompt = join(projectRoot, 'prompt.txt');
   writeFileSync(prompt, 'Keep working while the coordinator is replaced.');
   return {
@@ -151,6 +161,7 @@ function createTransferWorld(installation: 'native' | 'npm' = 'native'): Transfe
       ...(process.platform === 'win32' ? { USERPROFILE: home } : {}),
       CODEX_HOME: join(home, '.codex'),
       CLAUDE_CONFIG_DIR: join(home, '.claude'),
+      ...(installation === 'claude' ? { CORAL_CLAUDE_TRANSPORT: 'print' } : {}),
     },
   };
 }
@@ -370,6 +381,64 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
 }
 
 describe('real-process provider host transfer', () => {
+  it.runIf(process.platform === 'win32')(
+    'interrupts and resumes a Claude print session in a plugin without node-pty',
+    async () => {
+      assertBuildArtifactsAvailable();
+      const world = createTransferWorld('claude');
+      const fixture = createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled' });
+      const requireFromBridge = createRequire(join(fixture.root, 'bridge', 'coral-claude-appserver.cjs'));
+      expect(() => requireFromBridge.resolve('@lydell/node-pty')).toThrow(/Cannot find module/u);
+      const cli = (...args: string[]) => runCli(fixture, world, args);
+      const state = (file: string) => readFileSync(join(world.state, file), 'utf8');
+      coordinators.push(
+        spawnCoordinator({ fixture, home: world.home, tempRoots: roots, env: world.env, supervised: true }),
+      );
+      await waitForDiscoveryRecord(world.home, 'prod', 15_000);
+      try {
+        const jobId = launchedJobId(await cli('claude', '-i', 'Start a conversation.'));
+        const result = (execution: string) =>
+          readFileSync(
+            join(world.home, '.coral', 'exports', 'jobs', jobId, 'executions', execution, 'result.md'),
+            'utf8',
+          ).trim();
+        const first = await cli('jobs', 'wait', jobId);
+        const capsule = readOnlyCapsule(world.home);
+        if (!capsule) throw new Error('Claude did not run inside a provider host.');
+        recordHostProcesses(capsule.capsule);
+        expect(first).toContain('completed');
+        const session = state('session');
+        expect(result('1')).toBe(`created ${session}`);
+        expect(launchedJobId(await cli('jobs', 'send', jobId, '-i', 'Wait for interruption.'))).toBe(jobId);
+        await waitForCondition(() => existsSync(join(world.state, 'active')), 30_000);
+        const pid = Number(state('active'));
+        const incarnation = await observedIncarnation(pid);
+        if (!incarnation) throw new Error('Claude exited before interruption.');
+        hostProcesses.push({ pid, incarnation });
+        expect(await cli('jobs', 'abort', jobId)).toContain(jobId);
+        const waiter = startCli(fixture, world, ['jobs', 'wait', jobId]);
+        await waiter.completed;
+        expect(waiter.output()).toContain('aborted');
+        expect(state('interrupted')).toBe(session);
+        await waitForCondition(() => observeProcessLiveness(pid) === 'absent', 10_000);
+        expect(launchedJobId(await cli('jobs', 'send', jobId, '-i', 'Resume.'))).toBe(jobId);
+        expect(await cli('jobs', 'wait', jobId)).toContain('completed');
+        expect(result('3')).toBe(`resumed ${session}`);
+        const detail = await cli('jobs', 'detail', jobId);
+        expect(detail).toMatch(/Execution #2\s+Phase: aborted/u);
+        expect(detail).toContain('Exit: aborted: signal_abort');
+        expect(detail).toMatch(/Execution #3\s+Phase: completed/u);
+      } finally {
+        await cli('backend', 'shutdown');
+        await waitForCondition(
+          () => hostProcesses.every(({ pid }) => observeProcessLiveness(pid) === 'absent'),
+          70_000,
+        );
+      }
+    },
+    180_000,
+  );
+
   it.runIf(process.platform === 'win32')(
     'interrupts only the requested turn on a shared Codex host after coordinator transfer',
     async () => {

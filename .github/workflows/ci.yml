@@ -53,6 +53,10 @@ jobs:
           tests/unit/infra/windows-shell.test.ts
           tests/unit/infra/process-containment.test.ts
           tests/unit/providers/execution-plan.test.ts
+          tests/unit/providers/claude/cli-detection.test.ts
+          tests/unit/providers/claude/appserver/server.test.ts
+          tests/unit/providers/claude/appserver/print-control-protocol.test.ts
+          tests/unit/providers/claude/appserver/print-controller.test.ts
           tests/unit/provider-proxy/bootstrap-capsule.test.ts
           tests/unit/provider-proxy/handoff-capsule.test.ts
           tests/unit/support/memory-storage.test.ts
