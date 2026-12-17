@@ -446,16 +446,13 @@ function launchReplacementSupervisor(control: ReplacementSupervisorControl): voi
   });
   supervisor.once('exit', (code, signal) => {
     replacementHold(attempt, false);
-    if (!attempt.settled)
-      finishReplacementAttempt(
-        attempt,
-        new Error(`Replacement supervisor exited before accepting ownership (${code ?? signal})`),
-      );
+    // An inherited Windows launch stays under observation after acceptance.
+    // Settlement and acceptance are separate events.
+    const phase = attempt.accepted ? 'after' : 'before';
+    const error = new Error(`Replacement supervisor exited ${phase} accepting ownership (${code ?? signal})`);
+    if (!attempt.settled) finishReplacementAttempt(attempt, error);
     else if (servingSourceDisposition(control, sourceIncarnation) !== 'superseded')
-      retryReplacementSupervisor(
-        control,
-        new Error(`Replacement supervisor exited after accepting ownership (${code ?? signal})`),
-      );
+      retryReplacementSupervisor(control, error);
   });
 }
 

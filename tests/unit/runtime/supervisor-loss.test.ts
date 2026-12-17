@@ -148,7 +148,7 @@ it('refuses nominee retirement while fresh identity is unknown', async () => {
 });
 
 it.runIf(process.platform === 'win32')(
-  'limits probes for a silent replacement and clears the hold when it answers',
+  'clears a silent replacement hold on reply and waits for exit before retrying after disconnect',
   async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
     const runDir = mkdtempSync(join(tmpdir(), 'coral-silent-replacement-'));
@@ -163,12 +163,13 @@ it.runIf(process.platform === 'win32')(
     });
     vi.mocked(spawn).mockReturnValue(replacement as unknown as ChildProcess);
     vi.mocked(probeProcessIncarnation).mockReturnValue('replacement' as ProcessIncarnation);
+    const onError = vi.fn();
     try {
       startReplacementSupervisor(
         '/fixture',
         runDir,
         { buildSetId: 'build' } as StrictBundleManifest,
-        vi.fn(),
+        onError,
         vi.fn(),
         createRealRuntime('prod', { baseDir: runDir }),
       );
@@ -185,6 +186,17 @@ it.runIf(process.platform === 'win32')(
       expect(ping).toMatchObject({ kind: 'coral-recovery-challenge', challenge });
       replacement.emit('message', { ...ping, kind: 'coral-recovery-answer' });
       expect(currentLaunchStatus(runDir)?.signalHolds).toEqual([]);
+      replacement.connected = false;
+      replacement.emit('disconnect');
+      await vi.advanceTimersByTimeAsync(SENTINEL_TIMING.graceMs);
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(replacement.kill).not.toHaveBeenCalled();
+      replacement.emit('exit', 0, null);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        new Error('Replacement supervisor exited after accepting ownership (0)'),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(spawn).toHaveBeenCalledTimes(2);
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }
