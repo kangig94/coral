@@ -273,7 +273,21 @@ PowerShell에서 네이티브 Codex CLI 0.177.3과 기존 로그인 프로필로
 
 [공유 호스트 인계 검사](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 로컬 Codex 테스트 서버와 실제 Coral 프로세스를 사용한다. 두 작업이 같은 서버에서 진행되는 동안 빌드를 교체하고, 기존 coordinator의 종료를 확인한 뒤 새 coordinator에서 첫 작업만 취소한다. [테스트 서버](../../tests/fixtures/transfer-codex-appserver.cjs)는 스레드와 턴이 모두 일치하는 중단 요청만 받는다. 두 번째 작업에만 새 진행 메시지를 보내고 완료를 허용한다. 교체 전부터 대기하던 CLI의 출력과 결과 파일, 시작된 턴 수, 서버와 관리 프로세스의 PID 및 생성 시각을 대조한다. 이 검사는 6단계의 Windows CI 명령에 포함된다.
 
-실제 모델 호출 중 coordinator 교체, Claude 실행, 인계 중 장애와 복구, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증과 구현이 필요하다.
+### 9단계 — PTY가 없는 배포본에서 Claude print 실행, 취소와 재개
+
+PowerShell에서 Claude Code 2.1.351의 네이티브 실행 파일과 기존 로그인 프로필을 사용했다. 임시 디렉터리에 복사한 플러그인의 `coral-claude-appserver.cjs`에서 `@lydell/node-pty`를 찾을 수 없는 상태로 `CORAL_CLAUDE_TRANSPORT=print`를 지정했다. 첫 실행과 후속 요청이 완료됐다. 두 번째 실행이 이미 끝난 뒤 도착한 취소 요청은 완료 기록을 바꾸지 않았다.
+
+세 번째 실행에서 `claude.exe -p`가 `--resume`으로 실행 중일 때 `jobs abort`를 보냈다. 해당 실행은 `aborted: signal_abort`로 기록됐고 자식 프로세스가 종료됐다. 같은 작업에 `jobs send`로 첫 답변을 다시 요청하면서 답변 내용은 제공하지 않았다. 첫 번째와 네 번째 실행의 `result.md`에 모두 `CORALPRINTOK`가 기록됐다.
+
+[Windows 통합 테스트](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 실제 Coral 번들과 [로컬 Claude 테스트 프로그램](../../tests/fixtures/transfer-claude-print.cjs)을 사용한다. 별도 로그인이나 모델 호출 없이 세션 생성, 입력 수신 후 중단 요청 전달, 자식 종료, 동일한 세션 ID로 재개, 결과 파일과 호스트 종료를 확인한다. Windows CI에 Claude CLI 탐지, 앱 서버 인자와 PTY 로딩 오류, print 프로토콜과 컨트롤러 단위 테스트도 포함했다.
+
+TUI는 [설치 환경에 따라](../configuration.md#L430) PTY가 별도로 필요하다. 번들 구성은 유지했다. PTY가 설치된 환경의 실제 TUI, Claude 작업 중 coordinator 교체, 실제 모델 호출 중 인계와 장애 복구, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증과 구현이 필요하다.
+
+### 9단계 후속 작업 — 인계 기록 교체 중 권한 검사
+
+공유 Codex 호스트 인계 테스트에서 새 coordinator의 기록을 기다리던 중 권한 검사가 한 번 실패했다. 별도 실험에서 같은 사용자만 접근 가능한 두 파일을 준비하고 [Windows 권한 검사](../../src/infra/windows-private-access.ts) 도중 첫 파일을 두 번째 파일로 교체했다. 두 파일은 각각 검사를 통과했지만 파일 ID가 달라진 검사에서는 접근을 거부했다. 교체가 끝난 뒤 다시 검사하자 통과했다.
+
+통합 테스트는 검사 전후에 파일이 사라졌거나 교체된 경우에만 해당 관측을 버린다. 다음 시도에서 새 파일의 권한과 내용을 처음부터 확인한다. 같은 파일에 대한 검사 실패는 그대로 보고한다. 배포 코드의 권한 검증은 변경하지 않았다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
