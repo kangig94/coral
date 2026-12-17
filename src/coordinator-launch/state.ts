@@ -1,6 +1,6 @@
 import { backendLog } from '../infra/backend-log.js';
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 
 import { readDiscoveryRecordDisposition, type CoordinatorDiscoveryRecord } from '../infra/backend-discovery.js';
 import { updateLaunchStatus, type LaunchStatus } from '../infra/launch-status.js';
@@ -510,8 +510,8 @@ export class SupervisorLaunchMemory {
         observed.some((entry) => entry.path === subject.path) ||
         !observed.some(
           (entry) =>
-            (entry.lifetimePath?.startsWith(`${subject.path}/`) ?? false) ||
-            (entry.lifetimeDirectory?.startsWith(`${subject.path}/`) ?? false),
+            (entry.lifetimePath?.startsWith(`${subject.path}${sep}`) ?? false) ||
+            (entry.lifetimeDirectory?.startsWith(`${subject.path}${sep}`) ?? false),
         ),
     );
   }
@@ -933,7 +933,7 @@ export class SupervisorLaunchMemory {
         subject.problem !== undefined &&
         (subject.path === join(this.#runDir, 'launch-admissions.v2', `${launchId}.json`) ||
           subject.path === lifetime ||
-          subject.path.startsWith(`${lifetime}/`)),
+          subject.path.startsWith(`${lifetime}${sep}`)),
     );
   }
 

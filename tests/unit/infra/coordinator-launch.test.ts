@@ -13,6 +13,7 @@ import {
 import { publishTestLaunchAdmission } from '#tests/helpers/launch-admission.js';
 import { acquireSharedFileLockNoRepairSync } from '#src/infra/fs-lock.js';
 import { probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
+import { readLaunchStatus } from '#src/infra/launch-status.js';
 import * as nodeProcess from '#src/infra/node-process.js';
 
 describe('namespace supervisor ownership', () => {
@@ -48,6 +49,38 @@ describe('namespace supervisor ownership', () => {
     } finally {
       release();
       vi.restoreAllMocks();
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops a stale directory hold when a live admission becomes readable again', () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'coral-lifetime-recovery-'));
+    const launchId = '00000000-0000-4000-8000-000000000005';
+    const directory = join(runDir, 'launch-lifetimes.v1', launchId);
+    const incarnation = probeProcessIncarnation(process.pid);
+    if (!incarnation) throw new Error('Missing test process identity');
+    const child = { pid: process.pid, incarnation };
+    const parent = { pid: 999_997, incarnation };
+    let release: (() => void) | undefined;
+    try {
+      mkdirSync(directory, { recursive: true });
+      const state = new SupervisorLaunchMemory(runDir, parent, 'build-A');
+      expect(listLaunchSubjects(runDir)).toMatchObject([{ path: directory }]);
+      rmSync(directory, { recursive: true });
+      release = publishTestLaunchAdmission(runDir, {
+        version: 1,
+        launchId,
+        child,
+        parent,
+        admittedAt: Date.now(),
+        purpose: 'startup',
+        build: { version: '0.10.14', buildSetId: 'build-A', bundleHash: 'hash-A', flavor: 'prod' },
+      });
+      state.reconcileAdmissions();
+      expect(state.read().launch?.child).toEqual(child);
+      expect(readLaunchStatus(runDir)).toMatchObject({ kind: 'readable', status: { admissionHolds: [] } });
+    } finally {
+      release?.();
       rmSync(runDir, { recursive: true, force: true });
     }
   });
