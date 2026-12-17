@@ -1,4 +1,5 @@
 import { SYNC_OPEN_FLAGS } from '../infra/sync-open-flags.js';
+import { hasWindowsPrivateFileAccess, setWindowsPrivateMode } from '../infra/windows-private-access.js';
 import { createHostPressureMonitor } from '../infra/host-pressure.js';
 import { z } from 'zod';
 import {
@@ -545,6 +546,9 @@ function createRealStoragePort(platform: NodeJS.Platform): StoragePort {
     syncDirectoryDurable: (path) => syncDirectoryDurableAsync(path),
     syncFileDataDurable: (path) => syncFileDataDurableAsync(path),
     chmodSync: (path, mode) => chmodSync(path, mode),
+    ...(process.platform === 'win32'
+      ? { hasPrivateFileAccessSync: hasWindowsPrivateFileAccess, setPrivateModeSync: setWindowsPrivateMode }
+      : {}),
     openSqliteDatabaseSync,
   };
 }

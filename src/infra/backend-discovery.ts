@@ -50,7 +50,7 @@ export interface BackendInfo extends CoordinatorDiscoveryRecord {
 
 type DiscoveryStorage = Pick<
   StoragePort,
-  'chmodSync' | 'mkdirSync' | 'readFileSync' | 'unlinkSync' | 'writeAtomicSync'
+  'chmodSync' | 'mkdirSync' | 'readFileSync' | 'unlinkSync' | 'writeAtomicSync' | 'setPrivateModeSync'
 >;
 type DiscoveryEnv = Pick<EnvPort, 'platform'>;
 export type DiscoveryRuntime = {
@@ -148,6 +148,8 @@ function writeDiscoveryRecordAtPath(
   const payload = JSON.stringify({ ...record, incarnation });
 
   runtime.storage.mkdirSync(dirname(infoPath), { recursive: true });
+  // Apply the inheritable Windows ACL before even the temporary file contains credentials.
+  runtime.storage.setPrivateModeSync?.(dirname(infoPath), 0o700);
   if (!runtime.storage.writeAtomicSync(infoPath, payload, { encoding: 'utf-8', mode: 0o600 })) {
     return false;
   }

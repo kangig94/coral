@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { coordinatorPaths } from '#src/infra/path/coordinator.js';
 import { hashToken } from '#src/infra/hash.js';
 import { createRealRuntime } from '#src/runtime/real.js';
+import { hasWindowsPrivateFileAccess } from '#src/infra/windows-private-access.js';
 import type { DiscoveryWriterRuntime } from '#src/infra/backend-discovery.js';
 
 const mockState = vi.hoisted(() => ({
@@ -76,6 +77,9 @@ describe('coordinator discovery', () => {
       runtime,
     );
 
+    if (process.platform === 'win32') {
+      expect(hasWindowsPrivateFileAccess(runtime.paths.coral.coordinator.infoFile)).toBe(true);
+    }
     expect(readDiscoveryRecordDisposition(runtime)).toMatchObject({
       kind: 'record',
       record: {

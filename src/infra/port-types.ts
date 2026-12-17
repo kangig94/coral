@@ -132,9 +132,11 @@ export interface StorageMutationPort {
   ): boolean;
   syncDirectoryDurableSync(path: string): boolean;
   chmodSync(path: string, mode: number): void;
+  setPrivateModeSync?(path: string, mode: number): void;
 }
 
 export interface StoragePort extends StorageWholeFilePort, StorageMutationPort {
+  hasPrivateFileAccessSync?(path: string): boolean;
   assertReadableSync(path: string): void;
   assertExecutableSync(path: string): void;
   observeDirectoryTraversabilitySync(path: string): DirectoryTraversability;

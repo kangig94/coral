@@ -808,6 +808,10 @@ function inspectRecordPath(storage: StoragePort, coordinationRoot: string, path:
   return { kind: 'present', stat: pathBefore };
 }
 
+function hasPrivateMode(storage: StoragePort, path: string, stat: StorageBigIntStat): boolean {
+  return storage.hasPrivateFileAccessSync?.(path) ?? (stat.mode & PERMISSION_BITS) === PRIVATE_FILE_MODE;
+}
+
 function readBoundedRecord(
   storage: StoragePort,
   coordinationRoot: string,
@@ -817,7 +821,7 @@ function readBoundedRecord(
   const inspected = inspectRecordPath(storage, coordinationRoot, path);
   if (inspected.kind !== 'present') return inspected;
   const pathBefore = inspected.stat;
-  if ((pathBefore.mode & PERMISSION_BITS) !== PRIVATE_FILE_MODE) {
+  if (!hasPrivateMode(storage, path, pathBefore)) {
     return { kind: 'rejected', failureCode: 'record_mode' };
   }
   if (pathBefore.size < 0n) return { kind: 'rejected', failureCode: 'record_unavailable' };
@@ -834,7 +838,7 @@ function readBoundedRecordForSettlement(
   const inspected = inspectRecordPath(storage, coordinationRoot, path);
   if (inspected.kind !== 'present') return inspected;
   let pathBefore = inspected.stat;
-  if ((pathBefore.mode & PERMISSION_BITS) !== PRIVATE_FILE_MODE) {
+  if (!hasPrivateMode(storage, path, pathBefore)) {
     const currentUid = process.getuid?.();
     const ownerUid = pathBefore.uid;
     // Mode drift is repairable only for the current user's regular file. A foreign owner is a trust boundary,
@@ -849,7 +853,7 @@ function readBoundedRecordForSettlement(
     } catch {
       return { kind: 'rejected', failureCode: 'record_mode' };
     }
-    if (!pathBefore.isFile() || (pathBefore.mode & PERMISSION_BITS) !== PRIVATE_FILE_MODE) {
+    if (!pathBefore.isFile() || !hasPrivateMode(storage, path, pathBefore)) {
       return { kind: 'rejected', failureCode: 'record_mode' };
     }
   }

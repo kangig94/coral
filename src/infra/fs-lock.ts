@@ -410,6 +410,7 @@ function createStorageActuator(storage: StoragePort, prove: () => void): Storage
     },
     setMode(path, mode) {
       prove();
+      if (storage.setPrivateModeSync) return storage.setPrivateModeSync(path, mode);
       storage.chmodSync(path, mode);
     },
   };
