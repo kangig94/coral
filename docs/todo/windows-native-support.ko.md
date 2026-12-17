@@ -267,7 +267,13 @@ PowerShell에서 Node 26.10.0과 Codex CLI 0.177.3을 사용했다. 설치된 �
 
 Windows CI는 [로컬 서버를 사용한 취소·재개 검사](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)에서 한글, 공백, `&`가 있는 npm 전역 설치 경로와 실행 시 실패하는 배치 파일을 사용한다. 실제 계정과 네트워크가 필요 없다. 테스트 서버는 선택한 프로필에 대화 기록 파일을 남기며 재개 요청의 스레드 ID를 기록한다. 실제 npm 패키지로 모델을 호출한 실험은 프로젝트 로컬 설치에서 수행했다.
 
-실제 모델 호출 중 coordinator 교체, 공유 호스트에서 한 작업만 취소할 때 다른 작업의 유지, Claude 실행, 인계 중 장애와 복구, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증과 구현이 필요하다.
+### 8단계 — 공유 Codex 호스트에서 한 작업만 취소
+
+PowerShell에서 네이티브 Codex CLI 0.177.3과 기존 로그인 프로필로 모델을 호출했다. 같은 임시 작업 폴더에서 두 작업을 시작했다. 두 번째 턴이 시작된 뒤 첫 작업에만 `jobs abort`를 보냈다. 취소 전후에 proxy와 wrapper의 PID, `codex.exe app-server`의 PID와 생성 시각이 같았다. 두 작업의 스레드 ID와 턴 ID는 달랐다. 첫 작업은 `aborted`로 끝났고 두 번째 작업은 실행을 계속했다. 두 번째 작업의 첫 실행 결과 파일에 요청한 1부터 140까지의 수와 마지막 확인 문자열이 순서대로 모두 있었다.
+
+[공유 호스트 인계 검사](../../tests/integration/coordinator/provider-host-transfer-process.test.ts)는 로컬 Codex 테스트 서버와 실제 Coral 프로세스를 사용한다. 두 작업이 같은 서버에서 진행되는 동안 빌드를 교체하고, 기존 coordinator의 종료를 확인한 뒤 새 coordinator에서 첫 작업만 취소한다. [테스트 서버](../../tests/fixtures/transfer-codex-appserver.cjs)는 스레드와 턴이 모두 일치하는 중단 요청만 받는다. 두 번째 작업에만 새 진행 메시지를 보내고 완료를 허용한다. 교체 전부터 대기하던 CLI의 출력과 결과 파일, 시작된 턴 수, 서버와 관리 프로세스의 PID 및 생성 시각을 대조한다. 이 검사는 6단계의 Windows CI 명령에 포함된다.
+
+실제 모델 호출 중 coordinator 교체, Claude 실행, 인계 중 장애와 복구, proxy를 사용할 수 없을 때의 로컬 호스트 및 durable CLI 실행은 추가 검증과 구현이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
