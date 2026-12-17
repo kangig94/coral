@@ -236,7 +236,13 @@ function probeWindowsProcessIncarnation(pid: number): ProcessIncarnation | null 
   const command = windowsIncarnationCommand(pid);
   if (!command) return null;
   try {
-    const raw = execFileSync(command.file, command.args, { ...PROBE_EXEC_OPTIONS, windowsHide: true });
+    // The first self probe also starts PowerShell in a fresh wrapper. Allow
+    // a cold start without extending foreign PID observations or caching them.
+    const raw = execFileSync(command.file, command.args, {
+      ...PROBE_EXEC_OPTIONS,
+      timeout: pid === process.pid ? 5_000 : PROCESS_INCARNATION_PROBE_TIMEOUT_MS,
+      windowsHide: true,
+    });
     return windowsIncarnation(pid, raw);
   } catch {
     return null;

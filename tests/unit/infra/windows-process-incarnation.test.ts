@@ -98,6 +98,7 @@ describe('windows process incarnation', () => {
     expect(probeProcessIncarnation(process.pid, 'win32')).toBe('win32:134419406074166803');
     expect(probeProcessIncarnation(process.pid, 'win32')).toBe('win32:134419406074166803');
     expect(await probeProcessIncarnationAsync(process.pid, vi.fn(), 'win32')).toBe('win32:134419406074166803');
+    expect(sync).toHaveBeenCalledWith(executable, expect.any(Array), expect.objectContaining({ timeout: 5_000 }));
     expect(sync).toHaveBeenCalledTimes(2);
     expect(asyncExec).not.toHaveBeenCalled();
   });
