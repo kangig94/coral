@@ -431,7 +431,7 @@ describe('coordinator discovery', () => {
   });
 
   it.each(['configured', 'system'] as const)(
-    'publishes the v0.10.0 fallback socket for a long state root using the %s temp directory',
+    'publishes the legacy address for a long state root with the %s temp directory',
     async (tempSource) => {
       const home = makeHome();
       mockState.home = join(home, 'long'.repeat(30));
@@ -441,7 +441,12 @@ describe('coordinator discovery', () => {
       const runtime = makeDiscoveryRuntime('prod');
       const paths = coordinatorPaths('prod');
       const candidate = paths.legacySocketPath;
-      expect(Buffer.byteLength(candidate, 'utf8')).toBeGreaterThanOrEqual(108);
+      if (process.platform === 'win32') {
+        expect(candidate).toMatch(/^\\\\\.\\pipe\\coral-coordinator-[a-f0-9]{64}$/u);
+        expect(candidate).not.toBe(paths.socketPath);
+      } else {
+        expect(Buffer.byteLength(candidate, 'utf8')).toBeGreaterThanOrEqual(108);
+      }
 
       expect(
         writeBackendInfo(
@@ -465,7 +470,9 @@ describe('coordinator discovery', () => {
 
       const legacy = JSON.parse(readFileSync(paths.legacyInfoFile, 'utf-8')) as { socketPath: string };
       const temp = tempSource === 'configured' ? configuredTemp : tmpdir();
-      expect(legacy.socketPath).toBe(join(temp, `coral-prod-${hashToken(candidate, 8)}.sock`));
+      expect(legacy.socketPath).toBe(
+        process.platform === 'win32' ? candidate : join(temp, `coral-prod-${hashToken(candidate, 8)}.sock`),
+      );
     },
   );
 

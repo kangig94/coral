@@ -1,8 +1,12 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, createServer, type Server } from 'node:net';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { coordinatorPaths } from '#src/infra/path/coordinator.js';
+import { windowsCoordinatorPipe } from '#src/infra/windows-coordinator-pipe.js';
 import { bindPublishedSocket, bindSocket } from '#src/transport/ipc/server.js';
 
 function close(server: Server): Promise<void> {
@@ -11,6 +15,44 @@ function close(server: Server): Promise<void> {
 }
 
 describe.runIf(process.platform === 'win32')('local Windows named pipe binding', () => {
+  it('keeps a stable private name per run directory and flavor, independent of temp socket limits', () => {
+    const baseDir = join(tmpdir(), '한글 경로', 'long'.repeat(40), randomUUID());
+    const { runDir, socketPath, legacySocketPath } = coordinatorPaths('prod', { baseDir });
+    expect(socketPath).toMatch(/^\\\\\.\\pipe\\coral-coordinator-[a-f0-9]{64}$/u);
+    expect(windowsCoordinatorPipe(runDir.toUpperCase().replaceAll('\\', '/') + '/', 'prod')).toBe(socketPath);
+    expect(windowsCoordinatorPipe(runDir, 'dev')).not.toBe(socketPath);
+    expect(windowsCoordinatorPipe(runDir + 'x', 'prod')).not.toBe(socketPath);
+    expect(legacySocketPath).not.toBe(socketPath);
+  });
+
+  it('restricts the bound coordinator pipe to its local owner before returning', async () => {
+    const pipe = windowsCoordinatorPipe(join(tmpdir(), randomUUID()), 'prod');
+    const server = createServer((socket) => socket.resume());
+    try {
+      await expect(bindSocket(server, pipe)).resolves.toEqual({ kind: 'bound' });
+      const check = `
+        $ErrorActionPreference = 'Stop'
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $stream = [IO.Pipes.NamedPipeClientStream]::new('.', $env:CORAL_TEST_PIPE)
+        try {
+          $stream.Connect(1000)
+          $acl = $stream.GetAccessControl()
+          if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) { throw 'Wrong owner' }
+          if ($acl.GetSecurityDescriptorSddlForm('Access') -ne ('D:P(D;;FA;;;NU)(A;;FA;;;' + $sid.Value + ')')) {
+            throw 'Wrong pipe access'
+          }
+        } finally { $stream.Dispose() }
+      `;
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', check], {
+        windowsHide: true,
+        timeout: 5000,
+        env: { ...process.env, CORAL_TEST_PIPE: basename(pipe) },
+      });
+    } finally {
+      await close(server);
+    }
+  });
+
   it('elects one listener, preserves its connections and allows rebinding after close', async () => {
     const pipe = `\\\\.\\pipe\\coral-test-${randomUUID()}`;
     const servers = [createServer(), createServer()];

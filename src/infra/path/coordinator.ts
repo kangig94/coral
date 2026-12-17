@@ -1,8 +1,9 @@
 import { platform } from 'node:os';
-import { dirname, join, posix, win32 } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 
 import type { BuildFlavor } from '../build-flavor.js';
 import { hashToken } from '../hash.js';
+import { windowsCoordinatorPipe } from '../windows-coordinator-pipe.js';
 import { generationRoot } from './root.js';
 import { socketFallbackDir, socketPathByteLimit } from './unix-socket.js';
 
@@ -63,6 +64,7 @@ export function handoffRoutingStatusPathForRunDir(runDir: string, generation: nu
 }
 
 export function socketPathForRunDir(runDir: string, flavor: BuildFlavor, env: SocketPathEnvironment): string {
+  if (env.platform === 'win32') return windowsCoordinatorPipe(runDir, flavor);
   const candidateSocket = join(runDir, 'coordinator.sock');
   const limit = socketPathByteLimit(env.platform);
   if (Buffer.byteLength(candidateSocket, 'utf8') < limit) return candidateSocket;
@@ -76,7 +78,8 @@ export function v0100CoordinatorSocketPathForRunDir(
   flavor: BuildFlavor,
   env: SocketPathEnvironment & Readonly<{ configuredTempDirectory: string | undefined; systemTempDirectory: string }>,
 ): string {
-  const path = env.platform === 'win32' ? win32 : posix;
+  if (env.platform === 'win32') return windowsCoordinatorPipe(runDir, flavor);
+  const path = posix;
   const candidateSocket = path.join(runDir, 'coordinator.sock');
   const limit = env.platform === 'darwin' ? V0109_SOCKET_LIMIT_DARWIN : V0109_SOCKET_LIMIT_OTHER;
   if (Buffer.byteLength(candidateSocket, 'utf8') < limit) return candidateSocket;
@@ -95,7 +98,8 @@ export function v0109CoordinatorSocketGuardSetForRunDir(
       systemTempDirectory: string;
     }>,
 ): V0109CoordinatorSocketGuardSet {
-  const path = env.platform === 'win32' ? win32 : posix;
+  if (env.platform === 'win32') return { kind: 'primary-address', paths: [] };
+  const path = posix;
   const candidateSocket = path.join(runDir, 'coordinator.sock');
   const candidateBytes = Buffer.byteLength(candidateSocket, 'utf8');
   if (candidateBytes < socketPathByteLimit(env.platform)) {
@@ -138,7 +142,8 @@ export function coordinatorPaths(flavor: BuildFlavor, opts?: CoordinatorPathOpti
   return {
     runDir,
     legacyRunDir,
-    legacySocketPath: join(legacyRunDir, 'coordinator.sock'),
+    legacySocketPath:
+      platformName === 'win32' ? windowsCoordinatorPipe(legacyRunDir, flavor) : join(legacyRunDir, 'coordinator.sock'),
     legacyInfoFile: join(legacyRunDir, 'coordinator.json'),
     upgradeIntentFile: upgradeIntentPath(runDir),
     supervisorLockFile: supervisorLockPath(runDir),

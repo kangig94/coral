@@ -4,6 +4,7 @@ import { raceWithSignal } from '../../infra/promise-signal.js';
 import type { ProcessIncarnation } from '../../infra/node-process.js';
 import { timingSafeEqual } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, statSync, unlinkSync } from 'node:fs';
+import { isWindowsCoordinatorPipe, secureWindowsCoordinatorPipe } from '../../infra/windows-coordinator-pipe.js';
 import { createConnection, createServer, type Server as NetServer, type Socket } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import * as timers from 'node:timers';
@@ -546,6 +547,14 @@ async function bindSocketAtAddress(
   }
 
   const finalize = (): void => {
+    if (isWindowsCoordinatorPipe(socketPath)) {
+      try {
+        secureWindowsCoordinatorPipe(socketPath);
+      } catch (error) {
+        server.close();
+        throw error;
+      }
+    }
     if (process.platform !== 'win32') {
       try {
         chmodSync(socketPath, 0o600);
