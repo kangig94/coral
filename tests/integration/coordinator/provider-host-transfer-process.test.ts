@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -33,6 +33,8 @@ import {
   assertBuildArtifactsAvailable,
   coordinatorFilesForHome,
   createPluginFixture,
+  installNpmCodexFixture,
+  providerFixtureEnv,
   readDiscoveryRecordForHome,
   spawnCoordinator,
   stopCoordinator,
@@ -80,11 +82,7 @@ type TransferWorld = Readonly<{
 function installCodexFixture(bin: string, installation: 'native' | 'npm'): void {
   const fixture = join(process.cwd(), 'tests', 'fixtures', 'transfer-codex-appserver.cjs');
   if (installation === 'npm') {
-    const scriptDir = join(bin, 'node_modules', '@openai', 'codex', 'bin');
-    mkdirSync(scriptDir, { recursive: true });
-    copyFileSync(fixture, join(scriptDir, 'codex.js'));
-    // Preflight and the durable wrapper must both bypass cmd.exe.
-    writeFileSync(join(bin, 'codex.cmd'), '@exit /b 86\r\n');
+    installNpmCodexFixture(bin, fixture);
     return;
   }
   if (process.platform !== 'win32') {
@@ -152,18 +150,7 @@ function createTransferWorld(installation: 'native' | 'npm' | 'claude' = 'native
     prompt,
     state,
     env: {
-      PATH:
-        process.platform === 'win32'
-          ? [
-              binDir,
-              dirname(process.execPath),
-              join(process.env.SystemRoot!, 'System32'),
-              join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0'),
-            ].join(delimiter)
-          : `${binDir}${delimiter}${process.env.PATH ?? ''}`,
-      ...(process.platform === 'win32' ? { USERPROFILE: home } : {}),
-      CODEX_HOME: join(home, '.codex'),
-      CLAUDE_CONFIG_DIR: join(home, '.claude'),
+      ...providerFixtureEnv(home, binDir),
       ...(installation === 'claude' ? { CORAL_CLAUDE_TRANSPORT: 'print' } : {}),
     },
   };

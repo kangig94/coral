@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -29,6 +29,8 @@ import {
   assertBuildArtifactsAvailable,
   coordinatorFilesForHome,
   createPluginFixture,
+  installNpmCodexFixture,
+  providerFixtureEnv,
   spawnCoordinator,
   stopCoordinator,
   storeDbPathForHome,
@@ -81,7 +83,7 @@ afterEach(async () => {
   const proxyRoles = homes.splice(0).flatMap(proxyRoleProcesses);
   for (const coordinator of coordinators.splice(0)) await stopCoordinator(coordinator);
   await stopRecordedProcesses([...proxyRoles, ...codexProcesses.splice(0)], 'SIGKILL', 30_000);
-  for (const root of roots.splice(0).reverse()) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0).reverse()) rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
 function testScopeRoot(unit: string, supervisorPid: number | undefined): string | null {
@@ -130,15 +132,18 @@ function createWorld(env: Record<string, string> = {}): World {
     join(home, '.codex', 'auth.json'),
     JSON.stringify({ tokens: { access_token: 'fake-access-token', account_id: 'fake-account-id' } }),
   );
-  copyFileSync(join(process.cwd(), 'tests', 'fixtures', 'cwd-gated-codex-appserver.cjs'), join(binDir, 'codex'));
-  chmodSync(join(binDir, 'codex'), 0o755);
+  const fixture = join(process.cwd(), 'tests', 'fixtures', 'cwd-gated-codex-appserver.cjs');
+  if (process.platform === 'win32') {
+    installNpmCodexFixture(binDir, fixture);
+  } else {
+    copyFileSync(fixture, join(binDir, 'codex'));
+    chmodSync(join(binDir, 'codex'), 0o755);
+  }
   return {
     fixture: createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled' }),
     home,
     env: {
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
-      CODEX_HOME: join(home, '.codex'),
-      CLAUDE_CONFIG_DIR: join(home, '.claude'),
+      ...providerFixtureEnv(home, binDir),
       CORAL_BROKER_IDLE_MS: '200',
       [CORAL_MAX_PROVIDER_PROXY_SETS_ENV]: String(PROXY_SET_SLOTS),
       ...env,
@@ -159,7 +164,9 @@ async function runCli(
     CORAL_SESSION_ID: _sessionId,
     ...topLevelEnv
   } = process.env;
-  const child = spawn('node', [join(world.fixture.root, 'bridge', 'coral-cli'), ...args], {
+  const child = spawn(process.execPath, [join(world.fixture.root, 'bridge', 'coral-cli'), ...args], {
+    windowsHide: true,
+    timeout: 120000,
     cwd,
     env: { ...topLevelEnv, HOME: world.home, TMPDIR: world.home, ...world.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -176,6 +183,24 @@ async function runCli(
 }
 
 function parentPid(pid: number): number {
+  if (process.platform === 'win32') {
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing fixture PID');
+    const parent = Number(
+      execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop).ParentProcessId`,
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 5000 },
+      ),
+    );
+    if (!Number.isSafeInteger(parent) || parent <= 0)
+      throw new Error(`Cannot determine the parent of fixture pid=${pid}`);
+    return parent;
+  }
   return Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.split(' ')[1]);
 }
 
@@ -305,8 +330,11 @@ describe('provider proxy set sharing', () => {
       hostOwnerPid(first.codexPid),
     );
     expect(second.codexPid).not.toBe(first.codexPid);
-    expect(realpathSync(`/proc/${first.codexPid}/cwd`)).toBe(realpathSync(first.workDir));
-    expect(realpathSync(`/proc/${second.codexPid}/cwd`)).toBe(realpathSync(second.workDir));
+    for (const job of [first, second]) {
+      const cwd =
+        process.platform === 'win32' ? readFileSync(join(job.workDir, 'cwd'), 'utf8') : `/proc/${job.codexPid}/cwd`;
+      expect(realpathSync(cwd)).toBe(realpathSync(job.workDir));
+    }
   }, 180_000);
 });
 

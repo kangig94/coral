@@ -337,7 +337,13 @@ Windows에서는 로컬 래퍼가 자신을 전용 Job Object에 넣고 유일�
 
 [통합 테스트](../../tests/integration/provider-proxy/windows-wrapper.test.ts)에서 입력·인자·환경변수, 표준 출력과 오류, 0이 아닌 종료 코드, 분리한 후손 정리, 복구 경로의 취소, 부모 종료 후 작업 지속을 확인한다. [런타임 단위 테스트](../../tests/unit/runtime/runtime.test.ts)는 Windows에서 결과 파일의 ACL을 검사한다.
 
-실제 플러그인에서 proxy 장애를 유발해 로컬 실행으로 이어지는 전체 경로, 실제 Claude 인계 후 추가 입력, PTY를 설치한 환경의 TUI는 추가 검증이 필요하다.
+### 15단계 — 플러그인 번들에서 호스트 배치 검증
+
+[호스트 배치 통합 테스트](../../tests/integration/coordinator/provider-host-placement.test.ts)를 Windows CI에 추가했다. 실제 CLI와 backend 번들, npm 형태로 설치한 로컬 Codex 테스트 서버를 사용한다. Windows에서는 CIM으로 서버와 래퍼의 부모 PID를 추적해 coordinator와 proxy 중 누가 호스트를 소유하는지 확인한다.
+
+각각 다른 계정으로 proxy 슬롯을 모두 점유하면 다음 계정의 작업은 로컬 호스트에서 실행되고 완료 후 호스트가 종료된다. 유휴 proxy가 슬롯을 반환하면 다음 호스트는 proxy에서 실행된다. 같은 계정의 서로 다른 작업 디렉터리는 proxy 하나를 공유하면서 별도 서버와 작업 경로를 유지한다.
+
+실제 플러그인에서 proxy 기동 실패 후 로컬 실행으로 이어지는 경로, 실제 Claude 인계 후 추가 입력, PTY를 설치한 환경의 TUI는 추가 검증이 필요하다.
 
 ## 변경 전 재현 결과 (285b8b96)
 
