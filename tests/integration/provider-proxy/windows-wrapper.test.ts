@@ -46,8 +46,23 @@ it.runIf(process.platform === 'win32')(
       bindWithinMs: 30000,
       processGroupId: null,
     });
+    // Keep the wrapper's own diagnostic when it exits before placement.
+    // This fixture only spawns the controlled Node scripts below.
+    let wrapperError = '';
     const handle = await spawnProviderServerTransport({
-      runtime,
+      runtime: {
+        ...runtime,
+        process: {
+          ...runtime.process,
+          spawn(options) {
+            const child = runtime.process.spawn(options);
+            child.stderr?.on('data', (chunk) => {
+              wrapperError = (wrapperError + chunk.toString()).slice(-2000);
+            });
+            return child;
+          },
+        },
+      },
       detached: true,
       generation: 1,
       options: {
@@ -74,7 +89,7 @@ it.runIf(process.platform === 'win32')(
         settlement: hold.settled,
       }),
     });
-    if ('kind' in handle) throw handle.error;
+    if ('kind' in handle) throw new Error(`${handle.error.message}\n${wrapperError}`, { cause: handle.error });
     const identity = handle.containmentIdentity;
     try {
       const pids = JSON.parse(readFileSync(join(root, 'pids'), 'utf8')) as number[];

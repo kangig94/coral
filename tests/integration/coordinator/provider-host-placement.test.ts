@@ -243,7 +243,20 @@ async function launchHeldJob(
   );
   const jobId = output.match(/command=coral-cli jobs wait ([0-9a-f-]{36})\b/u)?.[1];
   if (jobId === undefined) throw new Error(`Launch reported no job id: ${output}`);
-  await waitForCondition(() => existsSync(join(workDir, 'running')), 60_000);
+  // Report a terminal launch failure directly instead of timing out on a
+  // marker that only a successfully initialized fixture can write.
+  const db = new DatabaseSync(storeDbPathForHome(world.home, 'prod'), { readOnly: true });
+  try {
+    const job = db.prepare('SELECT phase, terminal FROM projection_jobs WHERE job_id = ?');
+    await waitForCondition(() => {
+      if (existsSync(join(workDir, 'running'))) return true;
+      const row = job.get(jobId);
+      if (row?.terminal) throw new Error(`Held job ended before provider startup (${row.phase}): ${row.terminal}`);
+      return false;
+    }, 60_000);
+  } finally {
+    db.close();
+  }
   const codexPid = Number(readFileSync(join(workDir, 'running'), 'utf8'));
   codexProcesses.push({ pid: codexPid, incarnation: probeProcessIncarnation(codexPid) });
   return { workDir, jobId, codexPid };

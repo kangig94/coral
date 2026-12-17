@@ -43,7 +43,8 @@ jobs:
       - run: npm ci
       - if: matrix.suite == 'backend'
         run: npm run typecheck:tests
-      - run: npm run build
+      - id: windows-build
+        run: npm run build
       - if: matrix.suite == 'backend'
         run: npm run verify:store-reset-build
       - if: matrix.suite == 'backend'
@@ -60,7 +61,7 @@ jobs:
         run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/windows-succession.test.ts
       - if: matrix.suite == 'providers'
         run: npm exec -- vitest run --config vitest/integration.ts tests/integration/provider-proxy/windows-job.test.ts tests/integration/provider-proxy/windows-wrapper.test.ts
-      - if: matrix.suite == 'providers'
+      - if: matrix.suite == 'providers' && !cancelled() && steps.windows-build.outcome == 'success'
         run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-placement.test.ts
       - if: matrix.suite == 'transfer'
         run: npm exec -- vitest run --config vitest/integration.ts tests/integration/coordinator/provider-host-transfer-process.test.ts
