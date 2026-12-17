@@ -12,8 +12,9 @@ const home = mkdtempSync(join(tmpdir(), 'coral 기동 '));
 const build = fileURLToPath(new URL('../clients/build/', import.meta.url));
 const bridge = join(home, 'plugin', 'bridge');
 const testLoss = process.argv.includes('--supervisor-loss');
-if (testLoss) cpSync(build, bridge, { recursive: true });
-const cli = join(testLoss ? bridge : build, 'coral-cli');
+const testRelay = process.argv.includes('--relay-loss');
+if (testLoss || testRelay) cpSync(build, bridge, { recursive: true });
+const cli = join(testLoss || testRelay ? bridge : build, 'coral-cli');
 const record = join(home, '.coral', 'gen2', 'run', 'coordinator.json');
 const env = Object.fromEntries(
   Object.entries(process.env).filter(
@@ -75,6 +76,59 @@ async function shutdown({ pid, parent }) {
   throw new Error('Coordinator or supervisor did not finish shutdown');
 }
 
+function relayPid(first, interrupt) {
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $filter = "Name='node.exe' AND ParentProcessId=" + [int]$env:TEST_COORDINATOR
+    $relays = @(Get-CimInstance Win32_Process -Filter $filter | Where-Object {
+      $_.CommandLine.Contains($env:TEST_BACKEND) -and $_.CommandLine.EndsWith(' --windows-pipe-relay')
+    })
+    if ($relays.Count -ne 1) { throw 'Expected exactly one isolated relay' }
+    $p = [Diagnostics.Process]::GetProcessById($relays[0].ProcessId)
+    try {
+      $null = $p.Handle
+      $check = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $p.Id)
+      if ($check.CreationDate -ne $relays[0].CreationDate -or $check.CommandLine -ne $relays[0].CommandLine -or
+          $check.ParentProcessId -ne [int]$env:TEST_COORDINATOR) { throw 'Relay changed' }
+      if ($env:TEST_INTERRUPT -eq '1') {
+        $p.Kill()
+        if (!$p.WaitForExit(5000)) { throw 'Relay still running' }
+      }
+      $p.Id
+    } finally { $p.Dispose() }
+  `;
+  return Number(
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true,
+      timeout: 15000,
+      env: {
+        ...env,
+        TEST_BACKEND: join(bridge, 'coral-backend.cjs'),
+        TEST_COORDINATOR: String(first.pid),
+        TEST_INTERRUPT: interrupt ? '1' : '0',
+      },
+    }),
+  );
+}
+
+async function replaceRelay(first) {
+  const original = relayPid(first, true);
+  for (let i = 0; i < 100; i++) {
+    assert.equal(exited(first.pid), false, 'Coordinator exited with its relay');
+    assert.deepEqual(current(), first);
+    // A CLI command can itself start a backend. Wait for the pipe independently.
+    if (existsSync(first.pipe)) {
+      const replacement = relayPid(first, false);
+      assert.notEqual(replacement, original);
+      checkStatus();
+      assert.deepEqual(current(), first);
+      return replacement;
+    }
+    await delay(150);
+  }
+  throw new Error('No replacement relay published the original pipe');
+}
+
 async function replaceSupervisor(first) {
   const { supervision, incarnation } = JSON.parse(readFileSync(record, 'utf8'));
   assert.equal(supervision.parent.pid, first.parent);
@@ -133,8 +187,13 @@ try {
   for (const result of starts) assert.deepEqual(result.value, first);
   checkStatus();
   assert.deepEqual(await start(), first);
+  const replacement = testRelay ? await replaceRelay(first) : null;
   const parent = testLoss ? await replaceSupervisor(first) : first.parent;
   await shutdown({ ...first, parent });
+  if (replacement !== null) {
+    for (let i = 0; i < 50 && !exited(replacement); i++) await delay(100);
+    assert.ok(exited(replacement), 'Relay survived normal shutdown');
+  }
   if (testLoss) {
     assert.equal(
       existsSync(join(home, '.coral', 'gen2', 'run', 'upgrade.v1.json')),
@@ -149,6 +208,7 @@ try {
   await shutdown(next);
   console.log('Verified concurrent Windows backend startup, reuse, shutdown and same-home restart.');
   if (testLoss) console.log('Verified supervisor replacement and inherited coordinator health.');
+  if (testRelay) console.log('Verified relay replacement without restarting the coordinator or supervisor.');
 } finally {
   if (existsSync(record)) {
     const info = JSON.parse(readFileSync(record, 'utf8'));

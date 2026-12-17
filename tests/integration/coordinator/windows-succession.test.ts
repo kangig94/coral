@@ -48,9 +48,9 @@ function health(info: CoordinatorDiscoveryRecord, splitMs: number): Promise<numb
   });
 }
 
-it.runIf(process.platform === 'win32')(
-  'keeps the same Windows pipe accepting split frames across build succession',
-  async () => {
+it.runIf(process.platform === 'win32').each(['success', 'open failure', 'release failure'])(
+  'keeps the Windows pipe accepting split frames across build succession (%s)',
+  async (scenario) => {
     const home = mkdtempSync(join(tmpdir(), 'coral 전환 '));
     const roots = [home];
     const env = Object.fromEntries(
@@ -67,6 +67,12 @@ it.runIf(process.platform === 'win32')(
     const run = join(home, '.coral', 'gen2', 'run');
     const record = join(run, 'coordinator.json');
     const intent = join(run, 'upgrade.v1.json');
+    const log = join(home, 'interposition.jsonl');
+    const rollback = scenario === 'open failure';
+    const lateFailure = scenario === 'release failure';
+    if (rollback) env.CORAL_TEST_SUCCESSION_OPEN_FAILURE = '1';
+    if (lateFailure) env.CORAL_TEST_SUCCESSION_RELEASE_FAILURE = '1';
+    if (rollback || lateFailure) env.CORAL_FIXTURE_SUCCESSION_LOG = log;
     const current = () => JSON.parse(readFileSync(record, 'utf8')) as CoordinatorDiscoveryRecord;
     const cli = (root: string, action: string) =>
       promisify(execFile)(process.execPath, [join(root, 'bridge', 'coral-cli'), 'backend', action], {
@@ -74,12 +80,22 @@ it.runIf(process.platform === 'win32')(
         windowsHide: true,
         timeout: 60000,
       });
-    const old = createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled', version: '0.10.35' });
-    const next = createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled', version: '0.10.36' });
+    const old = createPluginFixture(roots, {
+      flavor: 'prod',
+      accepts: 'bundled',
+      version: '0.10.35',
+      ...(lateFailure ? { backend: 'succession-interposition' } : {}),
+    });
+    const next = createPluginFixture(roots, {
+      flavor: 'prod',
+      accepts: 'bundled',
+      version: '0.10.36',
+      ...(rollback ? { backend: 'succession-interposition' } : {}),
+    });
     let serving = old.root;
     const shutdown = async () => {
       if (!existsSync(record)) return;
-      const info = current();
+      let info = current();
       await cli(serving, 'shutdown');
       const alive = (pid: number) => {
         try {
@@ -91,6 +107,15 @@ it.runIf(process.platform === 'win32')(
         }
       };
       for (let i = 0; i < 300; i++) {
+        // With a deferred upgrade the supervisor can launch the target on
+        // ordinary startup once the incumbent has relinquished its writer.
+        if (rollback && existsSync(record)) {
+          const latest = current();
+          if (latest.pid !== info.pid && latest.bundleHash === next.bundleHash) {
+            info = latest;
+            await cli(next.root, 'shutdown');
+          }
+        }
         if (!existsSync(record) && !alive(info.pid) && (!info.supervision || !alive(info.supervision.parent.pid)))
           return;
         await delay(100);
@@ -110,28 +135,52 @@ it.runIf(process.platform === 'win32')(
       while (Date.now() < end) {
         const index = probes.length;
         probes.push(health(first, 650).catch((error: Error) => index + '/' + probes.length + ' ' + error.message));
-        if (
-          existsSync(intent) &&
-          JSON.parse(readFileSync(intent, 'utf8')).disposition === 'completed' &&
-          existsSync(record) &&
-          current().bundleHash === next.bundleHash
-        )
-          break;
+        if (existsSync(intent)) {
+          const state = JSON.parse(readFileSync(intent, 'utf8'));
+          if (
+            rollback &&
+            state.disposition === 'deferred' &&
+            JSON.stringify(state.blockers).includes('incumbent reclaimed')
+          )
+            break;
+          if (state.disposition === 'completed' && existsSync(record) && current().bundleHash === next.bundleHash)
+            break;
+        }
         await delay(80);
       }
       const failure = await start;
       if (failure) throw failure;
-      const last = current();
-      serving = next.root;
-      expect(last.bundleHash).toBe(next.bundleHash);
-      expect(last.socketPath).toBe(first.socketPath);
-      expect(last.pid).not.toBe(first.pid);
-      expect(JSON.parse(readFileSync(intent, 'utf8')).disposition).toBe('completed');
       const results = await Promise.all(probes);
+      const last = current();
+      if (last.bundleHash === next.bundleHash) serving = next.root;
+      expect(last.socketPath).toBe(first.socketPath);
+      const state = JSON.parse(readFileSync(intent, 'utf8'));
+      if (rollback || lateFailure) {
+        const point = rollback ? 'successor-committed-open' : 'incumbent-release';
+        const events = readFileSync(log, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line));
+        expect(events).toContainEqual(expect.objectContaining({ point, phase: 'enter' }));
+        expect(events).not.toContainEqual(expect.objectContaining({ point, phase: 'leave' }));
+      }
+      if (rollback) {
+        expect(state.disposition).toBe('deferred');
+        expect(JSON.stringify(state.blockers)).toContain('incumbent reclaimed');
+        expect(state.attemptChild).toBeNull();
+        expect(last.bundleHash).toBe(old.bundleHash);
+        expect(last.pid).toBe(first.pid);
+        expect(last.instanceId).toBe(first.instanceId);
+      } else {
+        expect(last.bundleHash).toBe(next.bundleHash);
+        expect(last.pid).not.toBe(first.pid);
+        expect(state.disposition).toBe('completed');
+      }
       expect(results.filter((pid) => pid !== first.pid && pid !== last.pid)).toEqual([]);
       expect(results).toContain(first.pid);
       expect(results).toContain(last.pid);
       expect(await health(last, 5)).toBe(last.pid);
+      expect((await cli(serving, 'status')).stdout).toContain('Backend ok');
     } finally {
       await shutdown();
       for (const root of roots) await rm(root, { recursive: true, force: true, maxRetries: 5 });
