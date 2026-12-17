@@ -21,8 +21,16 @@ export function createCommitAuthority(ports: SuccessionCommitPorts) {
     await attempt.drainIncumbentConnections(ports.listener(), CONNECTION_HANDOVER_MS);
   }
 
-  const releaseToSuccessor = (attempt: SuccessionAttempt): Promise<never> =>
-    writersOrThrow().releaseAuthority({ kind: 'successor', handOver: () => handOverOpenConnections(attempt) });
+  const releaseToSuccessor = (attempt: SuccessionAttempt): Promise<never> => {
+    // Start transfers while the sentinel is still relaying IPC handles.
+    // The final drain runs after the incumbent's release sequence.
+    const listener = ports.listener();
+    if (listener.relay) {
+      listener.resumeConnections?.();
+      for (const entry of listener.compatibilityListeners ?? []) entry.resumeConnections?.();
+    }
+    return writersOrThrow().releaseAuthority({ kind: 'successor', handOver: () => handOverOpenConnections(attempt) });
+  };
 
   return { incumbentOwner, writersOrThrow, handOverOpenConnections, releaseToSuccessor };
 }

@@ -42,6 +42,7 @@ type AttemptMessage =
   | { kind: 'listener-accepted'; attemptId: string; socketPath: string }
   | { kind: 'listeners-complete'; attemptId: string }
   | { kind: 'listeners-accepted'; attemptId: string }
+  | { kind: 'relay-serving'; attemptId: string }
   | { kind: 'connection'; attemptId: string; socketPath: string; pendingFrameBase64: string }
   | { kind: 'deadline'; attemptId: string; at: number; timeoutMs?: number }
   | { kind: 'writers-parked'; attemptId: string }
@@ -213,6 +214,9 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
       const stops = entries.map((entry) => {
         const forward = entry.listener.forwardConnections;
         if (forward === undefined) throw new Error('IPC listener cannot forward overlap connections');
+        // A Windows socket sent to an uncommitted child may be lost while
+        // being sent back. Keep it here until the serving decision is final.
+        if (current.relay) entry.listener.holdConnections?.();
         return forward((socket, pendingFrameBase64) => {
           forwardedSockets.add(socket);
           const transfer = send(
@@ -231,7 +235,6 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
       });
       current.relay?.setServing(false);
       channelState.stopForwarding = () => {
-        if (current.relay) for (const entry of entries) entry.listener.holdConnections?.();
         for (const stop of stops) stop();
         channelState.stopForwarding = null;
       };
@@ -241,6 +244,7 @@ function createSuccessionAttemptControls(state: AttemptChannelControlsState): Su
       const drain = async (): Promise<void> => {
         await Promise.all(
           listeningClaim(current).map((entry) => {
+            if (current.relay) entry.listener.resumeConnections?.();
             const drainConnections = entry.listener.drainConnections;
             if (drainConnections === undefined) throw new Error('IPC listener cannot drain open connections');
             return drainConnections();
@@ -315,9 +319,12 @@ export async function createSuccessionAttemptChannel(
       return;
     }
     if (message.kind !== 'connection') closeHandle(handle);
+    if (message.kind === 'relay-serving' && listener.relay && channelState.stopForwarding) {
+      for (const entry of claim) entry.listener.resumeConnections?.();
+      return;
+    }
     if (message.kind === 'release-request') {
       channelState.releaseRequested = true;
-      if (channelState.stopForwarding) listener.relay?.activate();
       channelState.stopForwarding?.();
       void send({ kind: 'release-ready', attemptId }).catch(() => {});
       return;
@@ -626,7 +633,6 @@ function handleAttemptChildMessage(
   if (message.kind === 'deadline' && !state.serving && Number.isFinite(message.at)) {
     state.deadline = message.at;
     state.windowOpen = true;
-    state.listener?.relay?.activate();
     ports.time.clearTimeout(state.deadlineTimer);
     state.deadlineTimer = ports.time.setTimeout(
       () => fail('Succession attempt exceeded its commit deadline'),
@@ -799,12 +805,18 @@ export async function receiveSuccessionAttemptChild(
         throw new Error('Succession cannot serve an incomplete IPC claim');
       ports.time.clearTimeout(state.deadlineTimer);
       state.serving = true;
+      current.relay?.activate();
       current.relay?.setServing(true);
       state.servingListener = current;
       state.servingResolve?.();
       for (const stop of state.stopParking.splice(0)) stop();
       for (const connection of state.pendingConnections.splice(0)) {
         state.adopted.get(connection.socketPath)?.acceptSocket?.(connection.socket, connection.pendingFrameBase64);
+      }
+      // Let the incumbent start sending completed frames before discovery
+      // publication. Durable serving observation also triggers the drain.
+      if (current.relay && ports.channel.connected) {
+        ports.channel.send({ kind: 'relay-serving', attemptId }, () => {});
       }
     },
   };

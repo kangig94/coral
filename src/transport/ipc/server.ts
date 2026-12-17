@@ -30,7 +30,7 @@ import {
 } from '../../infra/private-socket-directory.js';
 import { isRelocatedSocket } from '../../infra/path/index.js';
 import { documentedCoralSetupError, type DocumentedCoralSetupErrorCode } from '../../runtime/errors.js';
-import { createLineFramer, FrameTooLargeError } from '../line-framing.js';
+import { createLineFramer, FrameTooLargeError, MAX_FRAME_BYTES } from '../line-framing.js';
 import {
   providerHostEvictRpcSpec,
   providerProxySetContainBooleanRpcSpec,
@@ -1360,7 +1360,7 @@ function releaseTrackedSocket(state: TrackedIpcListenerState, socket: Socket): v
 
 function admitTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pendingFrameBase64: string): boolean {
   const { rpcPorts, resources, writeDrainTimeoutMs } = state;
-  if (state.forwardAccepted !== null) {
+  if (state.forwardAccepted !== null && !state.held) {
     if (stopHandleReads(socket)) {
       socket.pause();
       const pending = Buffer.concat([Buffer.from(pendingFrameBase64, 'base64'), takeBufferedBytes(socket)]);
@@ -1394,30 +1394,65 @@ function admitTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pend
 
 function acceptTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pendingFrameBase64 = ''): void {
   if (!admitTrackedSocket(state, socket, pendingFrameBase64)) return;
-  // A failed successor can return complete frames before the incumbent has
-  // reclaimed its writer. Keep them under the normal socket and byte limits.
+  // Preserve the incumbent's partial frames under the normal socket and
+  // byte limits until either writer reclaim or committed handover.
   if (state.held) {
     const held = state.held;
-    const bytes = Buffer.byteLength(pendingFrameBase64, 'base64');
+    let bytes = 0;
+    let complete = false;
+    let released = false;
+    const parts: Buffer[] = [];
     const { resources } = state;
-    resources.aggregatePendingFrameBytes += bytes;
     const drop = () => socket.destroy();
+    const timer = timers.setTimeout(drop, state.firstFrameTimeoutMs);
+    timer.unref();
     const release = () => {
+      timers.clearTimeout(timer);
+      socket.off('data', collect);
       held.delete(socket);
       resources.aggregatePendingFrameBytes -= bytes;
       resources.sockets.delete(socket);
       releaseTrackedSocket(state, socket);
     };
-    socket.pause();
-    socket.once('error', drop);
-    socket.once('close', release);
-    held.set(socket, () => {
+    const resume = () => {
+      released = true;
+      if (!complete && state.forwardAccepted) return;
+      socket.pause();
       socket.off('close', release);
       socket.off('error', drop);
       release();
-      if (!socket.destroyed) acceptTrackedSocket(state, socket, pendingFrameBase64);
-    });
-    if (resources.aggregatePendingFrameBytes > resources.maxAggregatePendingFrameBytes) drop();
+      if (!socket.destroyed) acceptTrackedSocket(state, socket, Buffer.concat(parts).toString('base64'));
+    };
+    // A read already submitted on Windows may consume the rest of a
+    // split frame during handle transfer. Carry the whole frame via IPC.
+    const collect = (chunk: Buffer) => {
+      const newline = chunk.indexOf(0x0a);
+      const frameBytes = bytes + (newline < 0 ? chunk.length : newline);
+      if (
+        frameBytes > MAX_FRAME_BYTES ||
+        resources.aggregatePendingFrameBytes + chunk.length > resources.maxAggregatePendingFrameBytes
+      ) {
+        drop();
+        return;
+      }
+      bytes += chunk.length;
+      resources.aggregatePendingFrameBytes += chunk.length;
+      parts.push(chunk);
+      if (newline < 0) return;
+      complete = true;
+      socket.pause();
+      timers.clearTimeout(timer);
+      if (released) resume();
+    };
+    socket.once('error', drop);
+    socket.once('close', release);
+    held.set(socket, resume);
+    if (pendingFrameBase64) collect(Buffer.from(pendingFrameBase64, 'base64'));
+    if (!complete && !socket.destroyed) {
+      socket.on('data', collect);
+      socket.resume();
+      restartSocketReads(socket);
+    }
     return;
   }
   const { rpcPorts, resources, dispatchMap, firstFrameTimeoutMs, writeDrainTimeoutMs, listenerRef, pendingSockets } =
@@ -1512,7 +1547,9 @@ function acceptTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pen
     resources.sockets.delete(socket);
     pendingSockets.delete(socket);
     releaseTrackedSocket(state, socket);
-    state.forwardAccepted(socket, Buffer.concat([pending.frame, takeBufferedBytes(socket)]).toString('base64'));
+    const bytes = Buffer.concat([pending.frame, takeBufferedBytes(socket)]).toString('base64');
+    if (state.held) acceptTrackedSocket(state, socket, bytes);
+    else state.forwardAccepted(socket, bytes);
   };
   pendingSockets.set(socket, transferPending);
 
@@ -1581,7 +1618,10 @@ function acceptTrackedSocket(state: TrackedIpcListenerState, socket: Socket, pen
   socket.on('data', onData);
   if (carriedFrame.length > 0) onData(carriedFrame);
   socket.resume();
+  restartSocketReads(socket);
+}
 
+function restartSocketReads(socket: Socket): void {
   const handle = (socket as unknown as { _handle?: { reading?: boolean; readStart?: () => void } })._handle;
   if (handle?.reading === false && typeof handle.readStart === 'function') {
     handle.readStart();
@@ -1634,7 +1674,6 @@ function createTrackedIpcListener(
     forwardConnections: (forward) => {
       state.authorityEpoch += 1;
       state.forwardAccepted = forward;
-      resumeConnections();
       for (const transfer of state.pendingSockets.values()) transfer();
       return () => {
         if (state.forwardAccepted === forward) {
