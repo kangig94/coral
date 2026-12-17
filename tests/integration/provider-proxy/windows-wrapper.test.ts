@@ -88,6 +88,8 @@ it.runIf(process.platform === 'win32')(
         owner: 'provider-host-manager',
         settlement: hold.settled,
       }),
+    }).catch((cause: unknown) => {
+      throw new Error(`${String(cause)}\n${wrapperError}`, { cause });
     });
     if ('kind' in handle) throw new Error(`${handle.error.message}\n${wrapperError}`, { cause: handle.error });
     const identity = handle.containmentIdentity;

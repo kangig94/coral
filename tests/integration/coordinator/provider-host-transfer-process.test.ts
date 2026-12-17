@@ -416,7 +416,7 @@ async function upgradeTo(
         `Provider transfer did not serve: ${JSON.stringify({
           launch: launch.read(),
           intent: readUpgradeIntent(runDir),
-          discovery: readDiscoveryRecordForHome(world.home, 'prod'),
+          discoveryPid: readDiscoveryRecordForHome(world.home, 'prod')?.pid,
           outputs: coordinators.map((coordinator) => coordinator.output()),
         })}`,
         { cause: error },
