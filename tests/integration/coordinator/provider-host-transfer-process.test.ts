@@ -417,7 +417,12 @@ async function startClaudeHost(version?: string, killAt?: SuccessionInterpositio
     world.env.CORAL_TEST_SUCCESSION_KILL_AT = killAt;
     world.env.CORAL_FIXTURE_SUCCESSION_LOG = join(world.state, 'succession.jsonl');
   }
-  const fixture = createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled', ...(version ? { version } : {}) });
+  const fixture = createPluginFixture(roots, {
+    flavor: 'prod',
+    accepts: 'bundled',
+    ...(version ? { version } : {}),
+    ...(killAt === 'incumbent-release' ? { backend: 'succession-interposition' as const } : {}),
+  });
   const requireFromBridge = createRequire(join(fixture.root, 'bridge', 'coral-claude-appserver.cjs'));
   expect(() => requireFromBridge.resolve('@lydell/node-pty')).toThrow(/Cannot find module/u);
   coordinators.push(
@@ -440,7 +445,7 @@ async function startClaudeHost(version?: string, killAt?: SuccessionInterpositio
 describe('real-process provider host transfer', () => {
   it
     .runIf(process.platform === 'win32')
-    .each(['normal', 'successor-before-serving', 'successor-serving-acknowledgment'] as const)(
+    .each(['normal', 'successor-before-serving', 'successor-serving-acknowledgment', 'incumbent-release'] as const)(
     'steers the same running Claude print turn through a successor without relaunching it (%s)',
     async (scenario) => {
       const killAt = scenario === 'normal' ? undefined : scenario;
@@ -466,7 +471,7 @@ describe('real-process provider host transfer', () => {
         if (killAt) {
           const killed = Number(state('killed'));
           const successor = readDiscoveryRecordForHome(world.home, 'prod');
-          if (!successor) throw new Error('No serving coordinator after successor crash.');
+          if (!successor) throw new Error('No serving coordinator after coordinator crash.');
           expect(successor.pid).not.toBe(killed);
           expect(successor.supervision?.buildSetId).toBe(buildSetIdOf(serving));
           expect(observeProcessLiveness(killed)).toBe('absent');
@@ -478,7 +483,10 @@ describe('real-process provider host transfer', () => {
             expect.objectContaining({ pid, point: killAt, phase });
           expect(events).toContainEqual(event(killed, 'enter'));
           expect(events).not.toContainEqual(event(killed, 'leave'));
-          if (killAt === 'successor-before-serving') {
+          if (killAt === 'incumbent-release') {
+            expect(killed).toBe(incumbentPid);
+            expect(successor.supervision?.purpose).toBe('succession');
+          } else if (killAt === 'successor-before-serving') {
             expect(successor.supervision?.purpose).toBe('succession');
             expect(events).toContainEqual(event(successor.pid, 'leave'));
           } else {
