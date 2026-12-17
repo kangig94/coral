@@ -63,6 +63,10 @@ export function successionInterpositionFromEnvironment(env: NodeJS.ProcessEnv = 
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
   return {
     at: async (point, { recovery }) => {
+      if (!recovery && point === env.CORAL_TEST_SUCCESSION_KILL_AT && claimOnce(env.CORAL_TEST_SUCCESSION_KILL_ONCE)) {
+        // Skip exit handlers. A retry inherits the same marker and can serve.
+        process.kill(process.pid, 'SIGKILL');
+      }
       if (point === 'retirement-protection' && env.CORAL_TEST_RETIREMENT_OPENER_LOCK !== undefined) {
         await holdSharedOpener(env.CORAL_TEST_RETIREMENT_OPENER_LOCK, delayMs('CORAL_TEST_RETIREMENT_OPENER_HOLD_MS'));
       }

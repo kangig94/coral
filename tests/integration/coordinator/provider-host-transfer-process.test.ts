@@ -18,6 +18,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { SupervisorEvidence } from '#tests/support/supervisor-evidence.js';
+import type { SuccessionInterpositionPoint } from '#src/coordinator/succession/interposition.js';
 import { CURRENT_STRICT_BUNDLE_MANIFEST_FILE } from '#src/infra/bundle-manifest-address.js';
 import { observeProcessLiveness, probeProcessIncarnation, type ProcessIncarnation } from '#src/infra/node-process.js';
 import { readUpgradeIntent } from '#src/infra/upgrade-intent.js';
@@ -337,9 +338,10 @@ async function upgradeTo(
   world: TransferWorld,
   incumbentPid: number,
 ): Promise<Readonly<{ newerFixture: PluginFixture; acceptedOwners: readonly string[] }>> {
+  const crashMarker = world.env.CORAL_TEST_SUCCESSION_KILL_ONCE;
   const newerFixture = createPluginFixture(roots, {
     flavor: 'prod',
-    ...(process.platform === 'win32' ? {} : { backend: 'succession-interposition' as const }),
+    ...(process.platform !== 'win32' || crashMarker ? { backend: 'succession-interposition' as const } : {}),
     accepts: 'bundled',
   });
   const contender = spawnCoordinator({
@@ -356,12 +358,20 @@ async function upgradeTo(
     await waitForCondition(() => {
       const discovery = readDiscoveryRecordForHome(world.home, 'prod');
       const intent = readUpgradeIntent(runDir);
+      // A successor killed before acknowledgment can already have published
+      // discovery and a completed receipt. Wait for the replacement's receipt.
+      if (crashMarker) {
+        const killed = existsSync(crashMarker) ? Number(readFileSync(crashMarker, 'utf8')) : 0;
+        if (!killed || discovery?.pid === killed) return false;
+      }
       return (
         discovery !== null &&
         discovery.pid !== incumbentPid &&
         intent.kind === 'readable' &&
         intent.intent.disposition === 'completed' &&
-        intent.intent.completionReceipt?.successor.build.buildSetId === buildSetIdOf(newerFixture)
+        intent.intent.completionReceipt?.successor.pid === discovery.pid &&
+        intent.intent.completionReceipt.successor.instanceId === discovery.instanceId &&
+        intent.intent.completionReceipt.successor.build.buildSetId === buildSetIdOf(newerFixture)
       );
     }, 30_000);
   } catch (error: unknown) {
@@ -399,9 +409,14 @@ async function capsuleNamesController(home: string, fixture: PluginFixture): Pro
   }, 30_000);
 }
 
-async function startClaudeHost(version?: string) {
+async function startClaudeHost(version?: string, killAt?: SuccessionInterpositionPoint) {
   assertBuildArtifactsAvailable();
   const world = createTransferWorld('claude');
+  if (killAt) {
+    world.env.CORAL_TEST_SUCCESSION_KILL_ONCE = join(world.state, 'killed');
+    world.env.CORAL_TEST_SUCCESSION_KILL_AT = killAt;
+    world.env.CORAL_FIXTURE_SUCCESSION_LOG = join(world.state, 'succession.jsonl');
+  }
   const fixture = createPluginFixture(roots, { flavor: 'prod', accepts: 'bundled', ...(version ? { version } : {}) });
   const requireFromBridge = createRequire(join(fixture.root, 'bridge', 'coral-claude-appserver.cjs'));
   expect(() => requireFromBridge.resolve('@lydell/node-pty')).toThrow(/Cannot find module/u);
@@ -423,10 +438,13 @@ async function startClaudeHost(version?: string) {
 }
 
 describe('real-process provider host transfer', () => {
-  it.runIf(process.platform === 'win32')(
-    'steers the same running Claude print turn through a successor without relaunching it',
-    async () => {
-      const { world, fixture, incumbentPid, state, activeChild } = await startClaudeHost('0.0.1');
+  it
+    .runIf(process.platform === 'win32')
+    .each(['normal', 'successor-before-serving', 'successor-serving-acknowledgment'] as const)(
+    'steers the same running Claude print turn through a successor without relaunching it (%s)',
+    async (scenario) => {
+      const killAt = scenario === 'normal' ? undefined : scenario;
+      const { world, fixture, incumbentPid, state, activeChild } = await startClaudeHost('0.0.1', killAt);
       let serving = fixture;
       const cli = (...args: string[]) => runCli(serving, world, args);
       try {
@@ -445,6 +463,28 @@ describe('real-process provider host transfer', () => {
         serving = newerFixture;
         expect(buildSetIdOf(serving)).not.toBe(buildSetIdOf(fixture));
         expect(acceptedOwners).toEqual(expect.arrayContaining(['provider-proxy-sets', 'provider-operations']));
+        if (killAt) {
+          const killed = Number(state('killed'));
+          const successor = readDiscoveryRecordForHome(world.home, 'prod');
+          if (!successor) throw new Error('No serving coordinator after successor crash.');
+          expect(successor.pid).not.toBe(killed);
+          expect(successor.supervision?.buildSetId).toBe(buildSetIdOf(serving));
+          expect(observeProcessLiveness(killed)).toBe('absent');
+          const events = state('succession.jsonl')
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line));
+          const event = (pid: number, phase: 'enter' | 'leave') =>
+            expect.objectContaining({ pid, point: killAt, phase });
+          expect(events).toContainEqual(event(killed, 'enter'));
+          expect(events).not.toContainEqual(event(killed, 'leave'));
+          if (killAt === 'successor-before-serving') {
+            expect(successor.supervision?.purpose).toBe('succession');
+            expect(events).toContainEqual(event(successor.pid, 'leave'));
+          } else {
+            expect(successor.supervision?.purpose).toBe('recovery');
+          }
+        }
         await capsuleNamesController(world.home, serving);
         await waitForCondition(() => observeProcessLiveness(incumbentPid) === 'absent', 30_000);
         expect(hostsAlive([...hosts, child])).toBe(true);
