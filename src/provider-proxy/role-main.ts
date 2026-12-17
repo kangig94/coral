@@ -4,6 +4,7 @@ import {
   type FailureDomainContainment,
 } from '../infra/failure-domain.js';
 import { localProviderHostRoot } from '../infra/bundle-manifest.js';
+import { windowsProviderJob } from '../infra/windows-provider-job.js';
 import { z } from 'zod';
 import {
   bindCustodyProcessTicket,
@@ -166,8 +167,13 @@ function buildContainmentEnvironment<Scope extends symbol>(
   clock: MonotonicClock<Scope>,
   ports: ProviderRoleMainPorts,
   proxyInstanceId?: string,
+  enforcerSecret?: string,
 ): ProcessContainmentEnvironment<Scope> {
   return {
+    windowsJob:
+      process.platform === 'win32' && enforcerSecret !== undefined
+        ? (identity) => windowsProviderJob(enforcerSecret, identity).domain
+        : undefined,
     failureDomain:
       proxyInstanceId === undefined
         ? undefined
@@ -945,7 +951,12 @@ function prepareGuardianRoleConstruction(capsulePath: string, ports: ProviderRol
   // Guardian deadlines and enforcement must share one holder authority.
   const holderAuthority = createControlHolderAuthority({ wallClockNow: ports.runtime.time.now });
   const deadlines = buildDeadlines(clock, deadlineConfiguration, ports, holderAuthority);
-  const containmentEnvironment = buildContainmentEnvironment(clock, ports, capsule.proxyInstanceId);
+  const containmentEnvironment = buildContainmentEnvironment(
+    clock,
+    ports,
+    capsule.proxyInstanceId,
+    capsule.guardianReaperAuthSecret,
+  );
   const timer = runtimeControlTimer(ports.runtime);
   const spawnPorts = buildSpawnPorts(ports);
   const roleEnv = {
@@ -1111,6 +1122,15 @@ export async function startProviderGuardianRole(
       throw proxyDisposition.error;
     }
     proxySpawn = proxyDisposition;
+    if (process.platform === 'win32') {
+      try {
+        windowsProviderJob(capsule.guardianReaperAuthSecret, proxySpawn).bind(self, reaperSpawn);
+      } catch (error) {
+        // The guardian has not armed the set or authorized any provider roots yet.
+        proxySpawn.child.kill('SIGKILL');
+        throw error;
+      }
+    }
 
     const enforcer = await armGuardianProxyContainment(guardian, proxySpawn);
 
@@ -1178,7 +1198,12 @@ export async function startProviderReaperRole(
     capsule,
     clock,
     deadlines,
-    containmentEnvironment: buildContainmentEnvironment(clock, ports, capsule.proxyInstanceId),
+    containmentEnvironment: buildContainmentEnvironment(
+      clock,
+      ports,
+      capsule.proxyInstanceId,
+      capsule.guardianReaperAuthSecret,
+    ),
     scheduler: buildScheduler(ports.runtime),
     timer: runtimeControlTimer(ports.runtime),
     mintReceipt: () => ports.runtime.ids.uuid(),
