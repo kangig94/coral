@@ -531,7 +531,9 @@ function assembleCoordinatorCoreResult(
     storeServicesRef,
     eventBus: world.eventBus,
     holdsInternalExecution: (jobId, ordinal) =>
-      world.runningWorkflowJobs.has(jobId) || execution.internalJobAbortRegistry.has(jobId, ordinal),
+      world.runningWorkflowJobs.has(jobId) ||
+      execution.internalJobAbortRegistry.has(jobId, ordinal) ||
+      world.providerHostManager.hasPendingTurnSettlement(jobId),
     launchCoordinator: world.launchCoordinator,
     providerRegistry: world.providerRegistry,
     ...(world.systemProviderScope === undefined ? {} : { systemProviderScope: world.systemProviderScope }),

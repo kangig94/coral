@@ -603,6 +603,7 @@ function recordItem(
   item: Record<string, unknown>,
   lifecycle: 'started' | 'completed',
   threadId: string | null,
+  emit: (event: ProviderEventBody) => void,
 ): void {
   const itemId = readString(item.id);
   if (threadId === state.threadId && itemId !== undefined) {
@@ -639,6 +640,11 @@ function recordItem(
 
   if (item.type === 'agentMessage') {
     if (threadId === null || threadId === state.threadId) {
+      // Codex can mark an async question or update as final_answer while the same turn keeps running.
+      if (item.delivery === 'async') {
+        if (lifecycle === 'completed') emitProgress(emit, readString(item.text));
+        return;
+      }
       if (typeof item.text === 'string' && item.text.length > 0) {
         state.lastAgentMessage = item.text;
       }
@@ -676,7 +682,7 @@ function handleItemNotification(
     emitProgress(emit, `Sent message ${params.item.clientId} read by the agent`);
   }
 
-  recordItem(state, attempt, params.item, lifecycle, readString(params.threadId) ?? null);
+  recordItem(state, attempt, params.item, lifecycle, readString(params.threadId) ?? null, emit);
   emitProgress(emit, describe(params.item));
 }
 
