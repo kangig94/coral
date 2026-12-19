@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -244,7 +244,7 @@ export function resolveProjectSource(projectDir) {
 
 /**
  * `{ answered: true, source }` when git ran and reported — including the ordinary "not a repository" and "no
- * such remote" exits — and `{ answered: false }` when it could not be asked. `execSync` throws with a numeric
+ * such remote" exits — and `{ answered: false }` when it could not be asked. `execFileSync` throws with a numeric
  * `status` only in the first case; a timeout or a failed launch — including one of `STANDING_PROBE_ERRNOS`,
  * which says the launch will fail the same way again but says nothing about whether this project has a remote
  * — carries a string `code` and `status: null`, and is `{ answered: false }` here too.
@@ -252,10 +252,11 @@ export function resolveProjectSource(projectDir) {
 function computeProjectSource(projectDir, local) {
   let remote;
   try {
-    remote = execSync('git remote get-url origin', {
+    remote = execFileSync('git', ['remote', 'get-url', 'origin'], {
       cwd: projectDir,
+      windowsHide: true,
       encoding: 'utf-8',
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 2000,
     });
   } catch (err) {

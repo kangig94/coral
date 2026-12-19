@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JobSendRequest } from '#src/coordinator/services/job-send.js';
 import * as conversationReads from '#src/jobs/conversation/read-queries.js';
 import { readProjectionJobConversation } from '#src/jobs/conversation/read-queries.js';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { RecoveryQuarantineStore } from '#src/recovery/quarantine.js';
 import { executionKey } from '#src/jobs/execution-address.js';
 import { listExecutionRetryStatuses, readExecutionRetryStatus } from '#src/jobs/finishing.js';
@@ -327,9 +327,10 @@ describe('jobs send continuation through the execution owner', () => {
       const f = conversationIdentityFixture({ managedArtifacts: true });
       const cwd = fixtureCanonicalWorkDir('/workspace/child');
       f.runtime.storage.mkdirSync(cwd, { recursive: true });
-      f.runtime.storage.mkdirSync('/plugin/agents', { recursive: true });
+      const agents = resolve(f.ctx.pluginRoot, 'agents');
+      f.runtime.storage.mkdirSync(agents, { recursive: true });
       f.runtime.storage.writeFileSync(
-        '/plugin/agents/architect.md',
+        join(agents, 'architect.md'),
         '---\nmodel: fixture-model\neffort: high\n---\nAgent instruction',
       );
       try {
@@ -496,8 +497,8 @@ describe('jobs send continuation through the execution owner', () => {
       const text = output.mock.calls.map(([chunk]) => String(chunk)).join('');
       expect(text).toContain(`Job ${third.jobId} execution #3 completed`);
       expect(text).toContain('third result');
-      expect(text).toContain('/executions/3/result.md');
-      expect(text).not.toContain('/executions/2/result.md');
+      expect(text).toContain(join('/', 'executions', '3', 'result.md'));
+      expect(text).not.toContain(join('/', 'executions', '2', 'result.md'));
     } finally {
       await f.dispose();
     }

@@ -32,7 +32,7 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, homedir: () => HOME };
 });
 
-vi.mock('node:child_process', () => ({ execSync: () => REMOTE }));
+vi.mock('node:child_process', () => ({ execFileSync: () => REMOTE }));
 
 beforeEach(() => {
   vi.resetModules();

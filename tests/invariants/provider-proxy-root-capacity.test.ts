@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
-import { getMaxWorkers } from '#src/coordinator/live/worker-limits.js';
-import { MAX_PROXY_LIVE_PROVIDER_ROOTS } from '#src/provider-proxy/provider-root-authority.js';
+import {
+  MAX_PROXY_LIVE_PROVIDER_ROOTS,
+  providerRootAdmissionRefusal,
+} from '#src/provider-proxy/provider-root-authority.js';
+import { createProviderOperationReconcilerHarness } from '#tests/helpers/provider-operation-reconciler-harness.js';
 
 describe('provider-proxy-root-capacity', () => {
-  it('should let one proxy set run a host for every worker the coordinator can admit', () => {
-    expect(MAX_PROXY_LIVE_PROVIDER_ROOTS).toBeGreaterThanOrEqual(getMaxWorkers({ get: () => '1000000' }));
+  it('authorizes local execution when an admitted worker would exceed the proxy root budget', async () => {
+    const live = MAX_PROXY_LIVE_PROVIDER_ROOTS;
+    const code = providerRootAdmissionRefusal({ live, spawning: 0, spent: live });
+    if (code !== 'provider_root_live_capacity') throw new Error('Expected a full proxy');
+    const harness = createProviderOperationReconcilerHarness({
+      prepareOperation: async () => ({ state: 'capacity', retryable: true, code, reason: 'Full proxy' }),
+    });
+    try {
+      await expect(harness.begin()).resolves.toMatchObject({ kind: 'local-authorized' });
+      expect(harness.fatalErrors).toEqual([]);
+    } finally {
+      harness.reconciler.stop();
+      harness.db.close();
+    }
   });
 });

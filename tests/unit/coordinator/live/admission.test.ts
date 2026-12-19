@@ -137,6 +137,57 @@ describe('launch admission', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([undefined, '-1', '31'])('admits more than 20 workers with CORAL_MAX_WORKERS=%s', (limit) => {
+    const runtime = createAdmissionRuntime();
+    runtime.env.get = (key) => (key === 'CORAL_MAX_WORKERS' ? limit : undefined);
+    const live = new LaunchCoordinator({ runtime });
+    const launch = (id: string) => live.requestLaunch(id, 'codex', providerOwner(id), 'default');
+    for (let i = 0; i < 31; i++) expect(launch(String(i))).toMatchObject({ type: 'immediate' });
+    expect(launch('next')).toMatchObject({ type: limit === '31' ? 'queued' : 'immediate' });
+  });
+
+  it('fills newly available slots from the queue before the new request, then drains to a lower limit', async () => {
+    const launch = (id: string, workerLimit?: number) =>
+      coordinator.requestLaunch(id, 'codex', providerOwner(id), 'default', false, { workerLimit });
+    const first = launch('first');
+    const waiting = launch('waiting');
+    const next = launch('next', 2);
+    if (first === 'queue_full' || first.type !== 'immediate') throw new Error('Expected first permit');
+    if (waiting === 'queue_full' || waiting.type !== 'queued') throw new Error('Expected waiting job');
+    if (next === 'queue_full' || next.type !== 'queued') throw new Error('Expected FIFO admission');
+    expect(coordinator.getActiveJobIds()).toEqual(['first', 'waiting']);
+    const second = await waiting.waitForPermit();
+    const last = launch('last', 1);
+    if (last === 'queue_full' || last.type !== 'queued') throw new Error('Expected lower limit');
+    expect(coordinator.getActiveJobIds()).toEqual(['first', 'waiting']);
+    coordinator.releaseLaunch(first.permit);
+    expect(coordinator.getActiveJobIds()).toEqual(['waiting']);
+    coordinator.releaseLaunch(second);
+    expect(coordinator.getActiveJobIds()).toEqual(['next']);
+    coordinator.releaseLaunch(await next.waitForPermit());
+    coordinator.releaseLaunch(await last.waitForPermit());
+    expect(coordinator.queueDepth()).toBe(0);
+  });
+
+  it('applies a workflow limit once and ignores earlier workflow steps and other pools', () => {
+    const launch = (id: string) => coordinator.requestLaunch(id, 'codex', providerOwner(id), 'default');
+    expect(launch('first')).toMatchObject({ type: 'immediate' });
+    expect(launch('waiting')).toMatchObject({ type: 'queued' });
+    expect(coordinator.admitTopLevelLaunch(2)).toBe(true);
+    expect(coordinator.getActiveJobIds()).toEqual(['first', 'waiting']);
+    const priorStep = coordinator.requestLaunch('step', 'codex', { kind: 'workflow', id: 'old' }, 'default', true, {
+      workerLimit: 4,
+    });
+    expect(priorStep).toMatchObject({ type: 'queued' });
+    for (const pool of ['discuss', 'curate'] as const) {
+      coordinator.requestLaunch(pool, 'codex', providerOwner(pool), pool, false, { workerLimit: 6 });
+      expect(coordinator.requestLaunch(pool + '-next', 'codex', providerOwner(pool), pool)).toMatchObject({
+        type: 'queued',
+      });
+    }
+    expect(launch('another')).toMatchObject({ type: 'queued' });
+  });
+
   it('fences a reused job from stale cancellation and permit release', async () => {
     const firstBlocker = coordinator.requestLaunch('blocker-1', 'codex', providerOwner('blocker-session-1'), 'default');
     if (firstBlocker === 'queue_full' || firstBlocker.type !== 'immediate') throw new Error('expected blocker');
@@ -649,14 +700,9 @@ describe('pressure-paused admission', () => {
       pool: 'default' | 'discuss' | 'curate' = 'default',
       coralEnv?: Record<string, string>,
     ) =>
-      coordinator.requestLaunch(
-        id,
-        'codex',
-        providerOwner(id),
-        pool,
-        false,
-        parseHostPressurePolicy(buildControllerEnv({ coralEnv }, bootEnv)),
-      );
+      coordinator.requestLaunch(id, 'codex', providerOwner(id), pool, false, {
+        pressurePolicy: parseHostPressurePolicy(buildControllerEnv({ coralEnv }, bootEnv)),
+      });
     return { coordinator, launch, readHostPressure };
   }
 
@@ -693,6 +739,27 @@ describe('pressure-paused admission', () => {
       'host I/O pressure full avg10=34.05 ≥ 20 (CORAL_HOST_PRESSURE_IO_THRESHOLD)',
     );
     expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('retains pressure gating and a serializable busy response with unlimited workers', async () => {
+    const runtime = createAdmissionRuntime();
+    runtime.env.get = () => undefined;
+    runtime.process.readHostPressure = () => ioPressure(12);
+    const coordinator = new LaunchCoordinator({ runtime });
+    coordinator.requestLaunch('first', 'codex', providerOwner('first'), 'default');
+    const queued = coordinator.requestLaunch('second', 'codex', providerOwner('second'), 'default');
+    expect(queued).toMatchObject({ type: 'queued' });
+    expect(coordinator.queuePressureReason()).toContain('host I/O pressure');
+    await expect(
+      coordinator.spawnDurableJob({
+        provider: 'codex',
+        command: 'codex',
+        args: ['exec'],
+        jobDir: '/tmp/pressure-held',
+        failureDomainName: 'job-test-1',
+      }),
+    ).rejects.toMatchObject({ detail: { globalActive: 1, globalLimit: -1 } });
+    await coordinator.settlePendingLaunches();
   });
 
   it('admits the first eligible queued launch after a release despite a stricter head', async () => {

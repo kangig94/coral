@@ -1051,6 +1051,7 @@ function createRealExecSync(
       encoding,
       maxBuffer,
       shell: execOptions.shell ?? false,
+      windowsHide: true,
       stdio: 'pipe' as const,
     };
 

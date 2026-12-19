@@ -1,4 +1,5 @@
 import type { Runtime } from '../../runtime/ports.js';
+import type { InvocationContext } from '../../runtime/invocation-context.js';
 
 const CURATE_MAX_WORKERS = 1;
 
@@ -9,8 +10,19 @@ export function parsePositiveInt(raw: string | undefined, fallback: number): num
   return parsed;
 }
 
+function parseMaxWorkers(raw: string | undefined): number {
+  // Unset and -1 both leave admission to the host-pressure policy.
+  return parsePositiveInt(raw, Number.POSITIVE_INFINITY);
+}
+
 export function getMaxWorkers(env: Pick<Runtime['env'], 'get'>): number {
-  return Math.min(Math.max(parsePositiveInt(env.get('CORAL_MAX_WORKERS'), 10), 1), 20);
+  return parseMaxWorkers(env.get('CORAL_MAX_WORKERS'));
+}
+
+/** IPC narrows the operator to the target project before invoking the launch service. */
+export function operatorWorkerLimit({ principal, coralEnv }: InvocationContext): number | undefined {
+  if (principal.subject !== 'operator' || principal.transport !== 'ipc') return undefined;
+  return parseMaxWorkers(coralEnv.CORAL_MAX_WORKERS);
 }
 
 export function getDiscussMaxWorkers(env: Pick<Runtime['env'], 'get'>): number {

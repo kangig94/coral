@@ -11,8 +11,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseRemoteSource as parseRemoteSourceInDaemon } from '#src/infra/project-source.js';
 
-const { execSyncMock } = vi.hoisted(() => ({ execSyncMock: vi.fn() }));
-vi.mock('node:child_process', () => ({ execSync: execSyncMock }));
+const execFileSyncMock = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', () => ({ execFileSync: execFileSyncMock }));
 
 import {
   parseRemoteSource as parseRemoteSourceInHook,
@@ -23,17 +23,17 @@ import {
 const PROJECT = '/workspace/some-project';
 
 function answered(remote: string): void {
-  execSyncMock.mockImplementation(() => remote);
+  execFileSyncMock.mockImplementation(() => remote);
 }
 /** git ran and exited non-zero — "not a repository", "no such remote". An answer. */
 function saidNo(): void {
-  execSyncMock.mockImplementation(() => {
+  execFileSyncMock.mockImplementation(() => {
     throw Object.assign(new Error('exit 128'), { status: 128 });
   });
 }
 /** The launch never produced an answer: a bound elapsed, or the system could not fork. */
 function unanswered(code: string): void {
-  execSyncMock.mockImplementation(() => {
+  execFileSyncMock.mockImplementation(() => {
     throw Object.assign(new Error(code), { code, status: null });
   });
 }
@@ -41,7 +41,7 @@ function unanswered(code: string): void {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-08-18T00:00:00.000Z'));
-  execSyncMock.mockReset();
+  execFileSyncMock.mockReset();
 });
 
 afterEach(() => {
@@ -49,12 +49,17 @@ afterEach(() => {
 });
 
 describe('hook lane project source', () => {
-  it('caches an answered remote', () => {
+  it('runs Git directly with a hidden console and caches the remote', () => {
     answered('git@github.com:owner/repo.git\n');
 
     expect(resolveProjectSource(`${PROJECT}-a`)).toBe('owner/repo');
     expect(resolveProjectSource(`${PROJECT}-a`)).toBe('owner/repo');
-    expect(execSyncMock, 'git answered; asking again repeats it').toHaveBeenCalledTimes(1);
+    expect(execFileSyncMock).toHaveBeenCalledOnce();
+    expect(execFileSyncMock).toHaveBeenCalledWith(
+      'git',
+      ['remote', 'get-url', 'origin'],
+      expect.objectContaining({ cwd: `${PROJECT}-a`, windowsHide: true }),
+    );
   });
 
   it('caches a decisive "no remote"', () => {
@@ -62,7 +67,7 @@ describe('hook lane project source', () => {
 
     expect(resolveProjectSource(`${PROJECT}-b`)).toBe('local/some-project-b');
     expect(resolveProjectSource(`${PROJECT}-b`)).toBe('local/some-project-b');
-    expect(execSyncMock).toHaveBeenCalledTimes(1);
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
   });
 
   // `ENOENT`/`EACCES` are a standing fact about the machine — git will not appear under a running daemon — but
@@ -91,7 +96,9 @@ describe('hook lane project source', () => {
       expect(resolveProjectSource(dir)).toBe('local/some-project-wedged');
     }
 
-    expect(execSyncMock, 'hooks run on every turn; a wedge must not cost a fork each time').toHaveBeenCalledTimes(1);
+    expect(execFileSyncMock, 'hooks run on every turn; a wedge must not cost a fork each time').toHaveBeenCalledTimes(
+      1,
+    );
   });
 });
 

@@ -37,6 +37,7 @@ import { getActiveLimit, parsePositiveInt } from './worker-limits.js';
 import {
   SuccessionAdmissionPausedError,
   type AdmissionResult,
+  type LaunchAdmissionPolicy,
   type LaunchCoordinatorPort,
   type LaunchPermit,
   type LaunchPermitDiagnostic,
@@ -205,6 +206,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
   private readonly launchReclamationOracles = new Map<ReclaimablePermitHolderKind, LaunchReclamationOracle>();
   private readonly internalAbortRegistry: AbortRegistry;
   private readonly bootPressurePolicy: HostPressurePolicy;
+  private defaultWorkerLimit?: number;
   private pressureTimer: TimerHandle | null = null;
   private pressureRefreshPending = false;
   private shutdownRequested = false;
@@ -347,10 +349,19 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     this.successionWriterParkAttemptId = attemptId;
   }
 
-  admitTopLevelLaunch(): boolean {
+  admitTopLevelLaunch(workerLimit?: number): boolean {
     if (this.successionAdmissionPaused()) return false;
     this.successionAdmissionRevision++;
+    if (workerLimit !== undefined && workerLimit !== this.defaultWorkerLimit) {
+      this.defaultWorkerLimit = workerLimit;
+      this.admitQueuedLaunches('default');
+    }
     return true;
+  }
+
+  private activeLimit(pool: LaunchPool): number {
+    if (pool === 'default' && this.defaultWorkerLimit !== undefined) return this.defaultWorkerLimit;
+    return getActiveLimit(pool, this.runtime.env);
   }
 
   private successionClockMs(): number {
@@ -363,7 +374,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     executionOwner: ExecutionOwner,
     pool: LaunchPool,
     acceptedWork = false,
-    pressurePolicy = this.bootPressurePolicy,
+    { pressurePolicy = this.bootPressurePolicy, workerLimit }: LaunchAdmissionPolicy = {},
   ): AdmissionResult {
     if (this.shutdownRequested) throw new Error(SHUTDOWN_LAUNCH_REJECTED_MESSAGE);
     if (this.successionPause !== null || this.successionWriterParkAttemptId !== null) {
@@ -374,9 +385,11 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     const queuedLaunches = this.getQueue(pool);
     this.rejectDuplicateReservation(jobId);
 
+    // Already accepted workflow steps can carry an older environment than the latest dispatch.
+    if (pool === 'default' && !acceptedWork && workerLimit !== undefined) this.defaultWorkerLimit = workerLimit;
     if (queuedLaunches.length > 0) this.admitQueuedLaunches(pool);
 
-    const hasCapacity = activeLaunches.size < getActiveLimit(pool, this.runtime.env);
+    const hasCapacity = activeLaunches.size < this.activeLimit(pool);
     const pressureReason =
       hasCapacity && this.observesPressure(pool, activeLaunches.size, pressurePolicy)
         ? assessHostPressure(this.readAdmissionPressure(), pressurePolicy).holdReason
@@ -535,7 +548,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
       const position = state.queued.findIndex((entry) => entry.jobId === jobId);
       const queued = state.queued[position];
       if (queued !== undefined) {
-        const reason = state.active.size < getActiveLimit(pool, this.runtime.env) ? queued.pressureReason : undefined;
+        const reason = state.active.size < this.activeLimit(pool) ? queued.pressureReason : undefined;
         return {
           kind: 'queued',
           reservationId: queued.reservationId,
@@ -1390,7 +1403,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
 
   queuePressureReason(pool: LaunchPool = 'default'): string | undefined {
     const { active, queued } = this.getPoolState(pool);
-    if (active.size >= getActiveLimit(pool, this.runtime.env)) return undefined;
+    if (active.size >= this.activeLimit(pool)) return undefined;
     return queued.find((entry) => entry.pressureReason !== undefined)?.pressureReason;
   }
 
@@ -1435,13 +1448,14 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
     const activeLaunches = poolState.active;
     const queuedLaunches = poolState.queued;
     const globalActive = activeLaunches.size;
-    const globalLimit = getActiveLimit(pool, this.runtime.env);
+    const globalLimit = this.activeLimit(pool);
     if (queuedLaunches.length > 0 || globalActive >= globalLimit) {
       throw new CliBusyError({
         error: 'busy',
         provider: options.provider,
         globalActive,
-        globalLimit,
+        // A pressure-held queue can block internal work even without a finite worker cap.
+        globalLimit: Number.isFinite(globalLimit) ? globalLimit : -1,
       });
     }
 
@@ -1506,7 +1520,7 @@ export class LaunchCoordinator implements LaunchCoordinatorPort, ProviderOperati
 
   private admitQueuedLaunches(pool: LaunchPool, pressure?: HostPressureObservation): boolean {
     const { queued, active } = this.getPoolState(pool);
-    const limit = getActiveLimit(pool, this.runtime.env);
+    const limit = this.activeLimit(pool);
     let admitted = false;
     let index = 0;
     while (!this.shutdownRequested && index < queued.length && active.size < limit) {

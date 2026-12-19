@@ -25,7 +25,7 @@ describe('ProcessPort.execSync bound', () => {
     expect(spawnSyncMock).toHaveBeenCalledWith(
       'git',
       ['status'],
-      expect.objectContaining({ timeout: DEFAULT_SYNC_EXEC_TIMEOUT_MS }),
+      expect.objectContaining({ timeout: DEFAULT_SYNC_EXEC_TIMEOUT_MS, windowsHide: true }),
     );
   });
 

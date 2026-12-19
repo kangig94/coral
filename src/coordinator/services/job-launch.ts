@@ -4,6 +4,7 @@ import {
   ADMISSION_READ_TIMEOUT_MS,
 } from '../../jobs/admission-read.js';
 import { HOST_PRESSURE_IO_THRESHOLD_ENV, HOST_PRESSURE_MODE_ENV } from '../../infra/host-pressure.js';
+import { operatorWorkerLimit } from '../live/worker-limits.js';
 import type { ProviderRequest } from '../../providers/contract.js';
 import { hasUnterminalRetentionDiscardRequest, type JobConversation } from '../../jobs/conversation/entry.js';
 import { resolveEffort } from '../../providers/request-policy.js';
@@ -199,6 +200,7 @@ export class JobLaunchService {
       this.deps.launchOrchestrator.launchExecution(bound, session, request, {
         owner: input.owner ?? { kind: 'provider-session', id: session.jobId },
         pool,
+        workerLimit: operatorWorkerLimit(ctx),
         parentWorkflowJobId: input.parentWorkflowJobId,
         workflowSlotId: input.workflowSlotId,
         discussionRun: input.discussionRun,
@@ -470,6 +472,7 @@ export class JobLaunchService {
       this.deps.launchOrchestrator.launchExecution(provider, session, request, {
         owner: input.owner ?? { kind: 'provider-session', id: session.jobId },
         pool,
+        workerLimit: operatorWorkerLimit(ctx),
         parentWorkflowJobId: input.parentWorkflowJobId,
         workflowSlotId: input.workflowSlotId,
         discussionRun: input.discussionRun,

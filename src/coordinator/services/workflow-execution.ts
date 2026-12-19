@@ -34,6 +34,7 @@ import { TerminalWriteError } from '../../jobs/terminal/write-error.js';
 import { composeWorkflowFinalization } from './workflow-finalization.js';
 import type { WorkflowFinalizationIntent } from '../../workflow/finalization.js';
 import { workflowProviderNames } from '../../workflow/normalize.js';
+import { operatorWorkerLimit } from '../live/worker-limits.js';
 import { buildWorkflowPlan } from '../../workflow/plan.js';
 import { workflowPlanDeclaredEvent } from '../../workflow/events.js';
 import { providerBindingFailureCode } from '../../providers/contracts/binding.js';
@@ -51,7 +52,7 @@ export interface WorkflowExecutionServiceDeps {
   currentJobEpochKey?: () => string | null;
   launchOrchestrator: WorkflowJobLifecyclePort;
   executionPort: WorkflowExecutionPort;
-  admitTopLevelLaunch?: () => boolean;
+  admitTopLevelLaunch?: (workerLimit?: number) => boolean;
 }
 
 export interface WorkflowLaunchRequest {
@@ -110,7 +111,7 @@ export class WorkflowExecutionService {
     let execution: WorkflowExecutionContext;
     try {
       execution = { ...request, jobId, declaredPlan: buildWorkflowPlan(jobId, ast, { defaultProvider: providerName }) };
-      if (this.deps.admitTopLevelLaunch?.() === false) {
+      if (this.deps.admitTopLevelLaunch?.(operatorWorkerLimit(request.ctx)) === false) {
         this.deps.abortRegistry.remove(jobId, 1);
         return refuseLaunch(
           'succession_admission_paused',

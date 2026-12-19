@@ -145,6 +145,7 @@ export function resolveProjectSource(projectRoot: string): string {
   try {
     remote = execFileSync('git', ['remote', 'get-url', 'origin'], {
       cwd: projectRoot,
+      windowsHide: true,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: GIT_REMOTE_PROBE_TIMEOUT_MS,
