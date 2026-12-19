@@ -1,4 +1,4 @@
-import { parseHostPressurePolicy, type HostPressurePolicy } from '../../infra/host-pressure.js';
+import { parseHostPressurePolicy } from '../../infra/host-pressure.js';
 import { readProjectionJobAddress } from '../projection-row.js';
 import { recordDurableCliExecution, markDurableCliExecutionEntered } from '../durable-cli-execution.js';
 import { EXECUTION_RETRY_MS, ExecutionAcceptanceRefusedError } from '../finishing.js';
@@ -110,6 +110,7 @@ import {
   type AdmissionResult,
   type JobAdmissionPort,
   type JobQueueReadPort,
+  type LaunchAdmissionPolicy,
   type LaunchPermit,
   type LaunchPool,
   type QueuedHandle,
@@ -291,6 +292,7 @@ export interface LaunchOrchestratorDeps {
 
 type ProviderLaunchOptions = {
   pool?: LaunchPool;
+  workerLimit?: number;
   parentWorkflowJobId?: string;
   workflowSlotId?: string;
   retention?: RetentionPolicy;
@@ -646,7 +648,7 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
       provider.name,
       opts.owner,
       pool,
-      parseHostPressurePolicy(request.coralEnv),
+      { pressurePolicy: parseHostPressurePolicy(request.coralEnv), workerLimit: opts.workerLimit },
       opts.owner.kind === 'workflow' || opts.owner.kind === 'discussion',
     );
     if (admission === 'queue_full') return refuseLaunch('busy', QUEUE_FULL_MESSAGE);
@@ -1019,11 +1021,11 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
     provider: string,
     owner: ExecutionOwner,
     pool: LaunchPool,
-    pressurePolicy: HostPressurePolicy,
+    policy: LaunchAdmissionPolicy,
     acceptedWork = false,
   ): AdmissionResult | SuccessionAdmissionPausedError {
     try {
-      return this.deps.launchAdmission.requestLaunch(jobId, provider, owner, pool, acceptedWork, pressurePolicy);
+      return this.deps.launchAdmission.requestLaunch(jobId, provider, owner, pool, acceptedWork, policy);
     } catch (error: unknown) {
       if (error instanceof SuccessionAdmissionPausedError) return error;
       throw error;

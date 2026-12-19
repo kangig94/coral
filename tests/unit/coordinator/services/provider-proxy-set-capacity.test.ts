@@ -10,8 +10,10 @@ function capacityFor(values: Readonly<Record<string, string>>) {
 }
 
 describe('provider proxy set capacity', () => {
-  it('should default the set limit to the worker limit, not a fixed count', () => {
+  it('keeps the boot-time proxy budget bounded independently of worker admission', () => {
     expect(capacityFor({}).maxSets).toBe(10);
+    expect(capacityFor({ CORAL_MAX_WORKERS: '-1' }).maxSets).toBe(10);
+    expect(capacityFor({ CORAL_MAX_WORKERS: '50' }).maxSets).toBe(20);
     expect(capacityFor({ CORAL_MAX_WORKERS: '7' }).maxSets).toBe(7);
     expect(capacityFor({ CORAL_MAX_WORKERS: '7', [MAX_SETS]: 'many' }).maxSets).toBe(7);
   });

@@ -30,6 +30,21 @@ afterEach(() => {
 });
 
 describe('resolveProjectSource', () => {
+  it('runs Git with a hidden console once for repeated lookups of the same remote', async () => {
+    const { resolveProjectSource } = await loadProjectSourceModule();
+    const root = '/tmp/some-project';
+    execFileSyncMock.mockReturnValue(remoteForProjectRoot(root));
+
+    expect(resolveProjectSource(root)).toBe('owner/some-project');
+    expect(resolveProjectSource(root)).toBe('owner/some-project');
+    expect(execFileSyncMock).toHaveBeenCalledOnce();
+    expect(execFileSyncMock).toHaveBeenCalledWith(
+      'git',
+      ['remote', 'get-url', 'origin'],
+      expect.objectContaining({ cwd: root, windowsHide: true }),
+    );
+  });
+
   // What may be remembered, by failure mode. The shapes are what `execFileSync` actually produces — verified
   // against Node, not assumed: a non-zero exit carries `status`, a missing binary carries `code: 'ENOENT'` with
   // `status: null`, and a timeout carries `code: 'ETIMEDOUT'` with `status: null`.

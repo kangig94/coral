@@ -19,6 +19,7 @@ export interface ProviderJobLaunchPort {
     opts: {
       owner: ExecutionOwner;
       pool?: LaunchPool;
+      workerLimit?: number;
       parentWorkflowJobId?: string;
       workflowSlotId?: string;
       retention?: RetentionPolicy;

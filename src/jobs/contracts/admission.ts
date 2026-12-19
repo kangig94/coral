@@ -168,6 +168,11 @@ export interface SettlementRefusalRecorder {
   ): boolean | Promise<boolean>;
 }
 
+export type LaunchAdmissionPolicy = Readonly<{
+  pressurePolicy?: HostPressurePolicy;
+  workerLimit?: number;
+}>;
+
 export interface JobAdmissionPort {
   requestLaunch(
     jobId: string,
@@ -175,7 +180,7 @@ export interface JobAdmissionPort {
     executionOwner: ExecutionOwner,
     pool: LaunchPool,
     acceptedWork?: boolean,
-    pressurePolicy?: HostPressurePolicy,
+    policy?: LaunchAdmissionPolicy,
   ): AdmissionResult;
   releaseLaunch(permit: LaunchPermit): LaunchRelease;
 }

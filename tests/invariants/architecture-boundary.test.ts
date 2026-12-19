@@ -5,7 +5,7 @@ Known non-goals: computed import(variableName) and relative require('...') are i
 */
 
 // Shared scanning helpers stay extracted because the reused resolver and AST import scanner exceed the inline duplication threshold.
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -686,7 +686,7 @@ describe('architecture boundary guard', () => {
       'priority',
       'requires',
     ]);
-    const expansionFiles = listFilesRecursive(SRC_ROOT, (filePath) => filePath.endsWith('/expansion.ts'))
+    const expansionFiles = listFilesRecursive(SRC_ROOT, (filePath) => basename(filePath) === 'expansion.ts')
       .map((filePath) => toCanonicalSrcPath(REPO_ROOT, filePath))
       .filter((filePath) => {
         if (filePath === 'src/cli/commands/expansion.ts') {

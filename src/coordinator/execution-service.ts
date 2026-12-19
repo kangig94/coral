@@ -182,7 +182,7 @@ export class ExecutionService implements RecoveryCapableService, ProjectRequestP
       providerRegistry: deps.providerRegistry,
       coordinatorCommit,
       launchOrchestrator: this.launchOrchestrator,
-      admitTopLevelLaunch: () => deps.launchCoordinator.admitTopLevelLaunch?.() ?? true,
+      admitTopLevelLaunch: (workerLimit) => deps.launchCoordinator.admitTopLevelLaunch?.(workerLimit) ?? true,
       executionPort: {
         coralDispatch: (providerName, coralName, input, requestCtx) =>
           this.runWithInvocationScope(requestCtx, () =>

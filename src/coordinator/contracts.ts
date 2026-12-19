@@ -87,7 +87,7 @@ export interface ListResult {
 type CoordinatorLaunchCoordinator = LaunchCoordinatorPort &
   ProviderOperationBindingPort &
   SettledUnboundStatusHydrationPort &
-  ProviderDurableSpawner & { admitTopLevelLaunch?: () => boolean };
+  ProviderDurableSpawner & { admitTopLevelLaunch?: (workerLimit?: number) => boolean };
 
 export type ExecutionServiceDeps = {
   readonly executionFinisher: ExecutionFinisher;
