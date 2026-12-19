@@ -125,6 +125,8 @@ describe('coordinator-local Codex settlement', () => {
     const h = await harness();
     expect(h.unsubscribes()).toBe(0);
     expect(h.recorded()).toBe(true);
+    expect(h.manager.hasPendingTurnSettlement('job-local')).toBe(true);
+    expect(h.manager.hasPendingTurnSettlement('job-sibling')).toBe(false);
     await expect(h.job).resolves.toMatchObject({
       kind: 'terminal',
       event: { terminal: { content: 'answer', outcome: { kind: 'completed' } } },
@@ -138,6 +140,7 @@ describe('coordinator-local Codex settlement', () => {
     h.finish();
     await vi.advanceTimersByTimeAsync(1_001);
     expect(h.unsubscribes()).toBe(1);
+    expect(h.manager.hasPendingTurnSettlement('job-local')).toBe(false);
     expect(h.reap).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(29_000);
     expect(h.reap).toHaveBeenCalledOnce();
@@ -161,11 +164,13 @@ describe('coordinator-local Codex settlement', () => {
     expect(close).not.toHaveBeenCalled();
     expect(h.unsubscribes()).toBe(0);
     expect(h.manager.listProviderHosts().filter(({ status }) => status === 'live')).toEqual([]);
+    expect(h.manager.hasPendingTurnSettlement('job-local')).toBe(true);
     expect(h.server.handle.isClosed()).toBe(false);
     h.containment.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.server.handle.isClosed()).toBe(true);
     expect(close).toHaveBeenCalledOnce();
+    expect(h.manager.hasPendingTurnSettlement('job-local')).toBe(false);
     await expect(h.sibling.session.closed).resolves.toBeUndefined();
     h.sibling.close();
   });
@@ -191,6 +196,7 @@ describe('coordinator-local Codex settlement', () => {
       },
     ]);
     expect(() => providerHostInventorySchema.parse(inventory)).not.toThrow();
+    expect(h.manager.hasPendingTurnSettlement('job-local')).toBe(true);
     expect(close).not.toHaveBeenCalled();
     expect(h.unsubscribes()).toBe(0);
     expect(h.server.handle.isClosed()).toBe(false);

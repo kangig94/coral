@@ -707,6 +707,55 @@ describe('codexTurnKernel steering', () => {
     });
   });
 
+  it.each([false, true])('keeps async messages nonterminal with an open tool = %s', async (openTool) => {
+    const h = harness({ observeSettlement: true, readTurnStatus: 'inProgress' }).run();
+    await h.started;
+    await flushMicrotasks(20);
+    const tool = { type: 'commandExecution', id: 'tool' };
+    if (openTool) h.emit('item/started', tool);
+    const message = {
+      type: 'agentMessage',
+      id: 'call_question',
+      delivery: 'async',
+      phase: 'final_answer',
+      text: 'Continue with the new revision?',
+      questions: [{ title: 'Continue with the new revision?' }],
+    };
+    h.emit('item/started', message);
+    h.emit('item/completed', message);
+    h.time.tick(31_000);
+    await flushMicrotasks(50);
+    expect(h.settled()).toBe(false);
+    expect(h.settlement()).toBeUndefined();
+    expect(h.methods).not.toContain('thread/read');
+    expect(h.methods).not.toContain('thread/unsubscribe');
+    expect(h.messages()).toContain(message.text);
+    if (openTool) h.emit('item/completed', tool);
+    h.time.tick(500);
+    await flushMicrotasks(20);
+    expect(h.settled()).toBe(false);
+    h.finalAnswer('Actual answer');
+    h.finish();
+    await h.done;
+    expect(h.events.filter((event) => event.kind === 'terminal')).toMatchObject([
+      { terminal: { content: 'Actual answer', outcome: { kind: 'completed' } } },
+    ]);
+  });
+
+  it('does not replace the answer with an async notification without questions', async () => {
+    const h = harness().run();
+    await h.started;
+    await flushMicrotasks(20);
+    h.finalAnswer('Actual answer');
+    h.emit('item/completed', { type: 'agentMessage', delivery: 'async', phase: 'final_answer', text: 'Update' });
+    h.finish();
+    await h.done;
+    expect(h.messages()).toContain('Update');
+    expect(h.events.find((event) => event.kind === 'terminal')).toMatchObject({
+      terminal: { content: 'Actual answer' },
+    });
+  });
+
   it('reconciles lost item and turn completion notifications through exact turn status', async () => {
     const h = harness({ otherReadTurn: true }).run();
     await h.started;

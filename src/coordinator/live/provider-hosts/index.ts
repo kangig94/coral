@@ -100,6 +100,7 @@ import type { PublicationReceipt } from '../provider-proxy/set-publication.js';
 export type { ProviderHostEntry } from './state.js';
 
 export interface ProviderHostManager {
+  hasPendingTurnSettlement(jobId: string): boolean;
   acceptTurnContainment(obligation: ProviderTurnContainment): ProviderTurnContainmentAcceptance;
   proxyHostRoot(): string;
   openSession(
@@ -411,6 +412,8 @@ export class DefaultProviderHostManager
   private readonly pendingProxySetAcquisitions = new Set<PendingProviderProxySetAcquisition>();
   private readonly closingEntries = new Map<ProviderHostEntry, ProviderHostClosingRecord>();
   private readonly sessionEntries = new WeakMap<ManagedAppServerSession, ProviderHostEntry>();
+  // A host may leave the live pool before containment confirms that its writer has stopped.
+  private readonly settlingPins = new Set<ProviderHostPin>();
   private readonly turnContainments = new Map<ProviderHostEntry, Set<ProviderTurnContainment>>();
   private readonly spawnCleanupHolds = new Set<ProviderHostSpawnCleanupObligation>();
   private readonly spawnCleanupRetryRequests = new Map<ProviderHostEntry, () => void>();
@@ -995,6 +998,13 @@ export class DefaultProviderHostManager
     }
   }
 
+  hasPendingTurnSettlement(jobId: string): boolean {
+    for (const pin of this.settlingPins) {
+      if (pin.kind === 'acquisition' && pin.jobId === jobId) return true;
+    }
+    return false;
+  }
+
   acceptTurnContainment(obligation: ProviderTurnContainment): ProviderTurnContainmentAcceptance {
     const entry = this.sessionEntries.get(obligation.lease);
     if (entry === undefined) throw new Error('Local turn containment requires its exact retained host.');
@@ -1088,9 +1098,13 @@ export class DefaultProviderHostManager
         closed: lease.closed,
       }),
       hostRef,
-      close: () => lease.release(),
+      close: () => {
+        this.settlingPins.delete(pin);
+        lease.release();
+      },
       markTurnSettlementOwned: (providerTurnId: string) => {
         pin.settlementTurnId = providerTurnId;
+        this.settlingPins.add(pin);
       },
     });
     this.sessionEntries.set(managed, entry);
