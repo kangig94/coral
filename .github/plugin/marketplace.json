@@ -13,7 +13,7 @@
       "source": {
         "source": "github",
         "repo": "kangig94/coral",
-        "ref": "v0.10.38",
+        "ref": "v0.10.39",
         "path": "clients"
       }
     }
