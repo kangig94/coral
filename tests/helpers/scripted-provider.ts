@@ -50,6 +50,7 @@ type TestAppServerLifecycle = {
     | ProviderServerSpec
     | ((persistedContinuity: ProviderContinuityBlob | undefined, request: ProviderRequest) => ProviderServerSpec);
   interrupt(lease: AppServerTransport, continuity: ProviderContinuityBlob): Promise<void>;
+  send?: ProviderAppServerCapability<FixtureExecutionPlan, FixtureProviderAccess>['send'];
   onNotification?(message: { method: string; params?: Record<string, unknown> }): void;
   finalizeInterrupted(
     preservedState: { resumable: boolean; updatedContinuity?: ProviderContinuityBlob },
@@ -188,6 +189,7 @@ export function defineFakeProvider(
           await appServerLifecycle.interrupt(transport, continuity);
           return { kind: 'accepted' as const };
         },
+        ...(appServerLifecycle.send === undefined ? {} : { send: appServerLifecycle.send }),
         ...(appServerLifecycle.onNotification === undefined
           ? {}
           : { onNotification: appServerLifecycle.onNotification }),

@@ -3,7 +3,6 @@ import type {
   ProviderContinuityEventBody,
   ProviderEventBody,
   ProviderSendInput,
-  ProviderSendOutcome,
   ProviderStopCause,
 } from '../providers/contract.js';
 import { isInterruptionStopCause } from '../providers/contract.js';
@@ -13,6 +12,12 @@ import {
   providerProxyRekeyRefusalEvent,
   type ProviderProxyReplayFailureReason,
 } from '../providers/proxy-failure.js';
+import {
+  providerSendRecord,
+  TURN_ENDED,
+  type ProviderSendRefusal,
+  type ProviderTurnSendAdmission,
+} from '../providers/turn-send.js';
 import {
   ControlEndpointError,
   type ControlEndpointTimer,
@@ -123,21 +128,13 @@ export interface SemanticOperationStartHandle {
 }
 
 export interface SemanticOperationHost {
-  admitSend?(input: Readonly<{ key: ProviderOperationKey; input: ProviderSendInput }>): SemanticOperationSendAdmission;
+  admitSend?(input: Readonly<{ key: ProviderOperationKey; input: ProviderSendInput }>): ProviderTurnSendAdmission;
   cancellationHold?(key: ProviderOperationKey): ProxyOperationCancellationHold | null;
   start(
     input: Readonly<{ key: ProviderOperationKey; prepared: ProxyPreparedAppServerOperation }>,
   ): SemanticOperationStartHandle;
   stop(input: Readonly<{ key: ProviderOperationKey; cause: ProviderStopCause }>): Promise<void> | void;
 }
-
-export type SemanticOperationSendAdmission =
-  | Extract<ProviderSendOutcome, { state: 'refused' }>
-  | Readonly<{
-      state: 'admitted';
-      refuse(outcome: Extract<ProviderSendOutcome, { state: 'refused' }>): void;
-      write(): Promise<ProxyOperationSendResult>;
-    }>;
 
 export type OperationStageResult =
   | Readonly<{
@@ -634,7 +631,7 @@ export class OperationSupervisor {
     return admission.write();
   }
 
-  #admitSend(record: SupervisedOperation, input: ProviderSendInput): SemanticOperationSendAdmission {
+  #admitSend(record: SupervisedOperation, input: ProviderSendInput): ProviderTurnSendAdmission {
     const entry = this.#ledger.get(record.key);
     if (entry === null) {
       return { state: 'refused', code: 'turn_ended', reason: 'The operation is no longer live.' };
@@ -649,7 +646,7 @@ export class OperationSupervisor {
         entry.state !== 'starting' &&
         entry.state !== 'started-awaiting-publication')
     ) {
-      return { state: 'refused', code: 'turn_ended', reason: 'The current turn has ended.' };
+      return TURN_ENDED;
     }
     if (entry.state !== 'executing') {
       return {
@@ -669,15 +666,8 @@ export class OperationSupervisor {
     return admission;
   }
 
-  #recordSend(
-    record: SupervisedOperation,
-    input: ProviderSendInput,
-  ): Extract<ProviderSendOutcome, { state: 'refused' }> | null {
-    const preview = input.text.slice(0, 240).replace(/\s+/gu, ' ') + (input.text.length > 240 ? '…' : '');
-    const event: ProviderEventBody = {
-      kind: 'progress',
-      message: `Sending message ${input.clientMessageId} (jobs send): ${preview}. This line does not prove delivery.`,
-    };
+  #recordSend(record: SupervisedOperation, input: ProviderSendInput): ProviderSendRefusal | null {
+    const event: ProviderEventBody = { kind: 'progress', message: providerSendRecord(input) };
     const message = this.#providerEventMessage(record.key, event);
     try {
       // Admission and emission must stay synchronous so no other event can consume the preflighted budget.

@@ -81,7 +81,7 @@ Interrupted app-server recovery preserves the recorded conversation reference wi
 
 ### Jobs send owners
 
-`providers/contract.ts` owns steering outcomes; `jobs/send-target.ts` owns the target schema and continuation predicate; `jobs/send.ts` owns the send request and outcome contract. `JobSendService` owns serialized admission and replay, `JobLaunchService.resume` and `LaunchOrchestrator` own continuation and commit recovery, and the CLI owns binding and rendering the send outcome. `OperationSupervisor` owns steering deduplication and record-before-write; `PrintSessionController` owns Claude follow-on aggregation. See the [send envelope, replay contract, and refusal mapping](./cli-errors.md#jobs-send-outcomes).
+`providers/contract.ts` owns steering outcomes; `jobs/send-target.ts` owns the target schema and continuation predicate; `jobs/send.ts` owns the send request and outcome contract. `JobSendService` owns serialized admission and replay, `JobLaunchService.resume` and `LaunchOrchestrator` own continuation and commit recovery, and the CLI owns binding and rendering the send outcome. `providers/turn-send.ts` owns steering admission and the bounded write; `OperationSupervisor` (proxied) and `LocalAppServerTurn` (coordinator-local) own steering deduplication and record-before-write; `PrintSessionController` owns Claude follow-on aggregation. See the [send envelope, replay contract, and refusal mapping](./cli-errors.md#jobs-send-outcomes).
 
 ## Provider Adapters
 

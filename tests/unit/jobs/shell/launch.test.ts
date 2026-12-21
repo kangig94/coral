@@ -22,7 +22,7 @@ import type {
   BoundProviderStandaloneExecutionRuntime,
   BoundProviderAppServerExecutionRuntime,
 } from '#src/providers/bound-provider-contract.js';
-import type { ProviderEventBody } from '#src/providers/contract.js';
+import type { HostRef, ProviderEventBody, ProviderSendOutcome } from '#src/providers/contract.js';
 import type { ProviderDurableSpawner } from '#src/providers/cli-runner.js';
 import { ConversationManager } from '#src/jobs/conversation/shell.js';
 import { currentCoralStoreFormat } from '#src/store-format.js';
@@ -148,6 +148,97 @@ function fixture(options: { route?: AppServerProxyRoute; durableSpawner?: Provid
 }
 
 describe('LaunchOrchestrator', () => {
+  describe('sending into a turn it runs locally', () => {
+    const message = { text: 'measure under load', clientMessageId: '33333333-3333-4333-8333-333333333333' };
+    const continuity = { threadId: 'thread-1', turnId: 'turn-1' };
+    const hostRef: HostRef = {
+      provider: 'codex',
+      fingerprint: 'a'.repeat(64),
+      instanceId: 'host-1',
+      leaseMode: 'shared',
+    };
+
+    async function steerableLaunch() {
+      const f = fixture();
+      const recordedAtWrite: boolean[] = [];
+      const send = vi.fn(async (): Promise<ProviderSendOutcome> => {
+        recordedAtWrite.push(
+          f.store
+            .readJobEvents(JOB_ID)
+            .some((event) => event.type === 'progress' && event.message.includes(message.clientMessageId)),
+        );
+        return { state: 'delivered' };
+      });
+      const prepareExecution = vi.fn(() => ({ kind: 'app-server', hostSpec: {}, execute: f.execute }));
+      Object.assign(f.provider, {
+        appServer: { send },
+        prepareExecution,
+        decodeContinuity: (value: unknown) => ({ ok: true, value }),
+      });
+      const finish = createDeferred<void>();
+      const steerable = createDeferred<void>();
+      f.execute.mockImplementation(async function* (runtime) {
+        runtime.onHostRef(hostRef);
+        runtime.onProviderSteering?.({ admit: () => ({ state: 'admitted' }), reportOutcome: () => {} });
+        runtime.onProviderTurnStart?.();
+        yield {
+          kind: 'continuity',
+          conversationRef: 'thread-1',
+          resumable: true,
+          providerContinuity: continuity,
+        };
+        steerable.resolve();
+        await finish.promise;
+        yield {
+          kind: 'terminal',
+          terminal: { content: 'result', outcome: { kind: 'completed' }, durationMs: 7 },
+          diagnostics: {},
+        };
+      });
+      await f.launch();
+      await steerable.promise;
+      return { ...f, send, recordedAtWrite, prepareExecution, finish };
+    }
+
+    it('delivers through the host the run was prepared for, until the run ends', async () => {
+      const f = await steerableLaunch();
+
+      await expect(f.orchestrator.sendToLocalAppServerExecution(JOB_ID, 1, message)).resolves.toEqual({
+        state: 'delivered',
+        providerTurnId: 'turn-1',
+      });
+
+      const localPreparation = f.prepareExecution.mock.lastCall?.at(0) as unknown as object;
+      expect(f.send).toHaveBeenCalledExactlyOnceWith(
+        hostRef,
+        continuity,
+        message,
+        { ...localPreparation, jobId: JOB_ID },
+        expect.any(AbortSignal),
+      );
+      expect(f.recordedAtWrite).toEqual([true]);
+      f.finish.resolve();
+      await f.completed;
+      await f.executionFinisher.finish({ jobId: JOB_ID, execution: 1 });
+      expect(f.orchestrator.sendToLocalAppServerExecution(JOB_ID, 1, message)).toBeNull();
+      await f.executionFinisher.dispose();
+    });
+
+    it('refuses once the run is handed to another coordinator', async () => {
+      const f = await steerableLaunch();
+      await f.orchestrator.quiesceAppServerJobsForHandoff();
+
+      await expect(f.orchestrator.sendToLocalAppServerExecution(JOB_ID, 1, message)).resolves.toMatchObject({
+        state: 'refused',
+        code: 'control_unavailable',
+      });
+
+      expect(f.send).not.toHaveBeenCalled();
+      f.finish.resolve();
+      await f.executionFinisher.dispose();
+    });
+  });
+
   it('uses the launch request’s threshold before reserving a worker', async () => {
     const f = fixture();
     f.runtime.process.readHostPressure = () => [

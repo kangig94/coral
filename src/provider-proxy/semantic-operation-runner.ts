@@ -11,16 +11,20 @@ import { providerRequestFailed } from '../providers/fault.js';
 import { providerProxyRekeyRefusalEvent } from '../providers/proxy-failure.js';
 import {
   isAbortStopCause,
-  providerSendOutcomeSchema,
   type HostRef,
   type ProviderEventBody,
   type ProviderStopCause,
   type ProviderSteeringPort,
-  type ProviderSendOutcome,
   type ProviderTurnTerminalEvidence,
   type ProviderTurnSettlement,
 } from '../providers/contract.js';
 import type { AppServerHostAuthority } from '../providers/internal/app-server-host.js';
+import {
+  activeContinuityTurnId,
+  admitProviderTurnSend,
+  TURN_ENDED,
+  type ProviderTurnSendAdmission,
+} from '../providers/turn-send.js';
 import { ProviderHostUnserviceableError } from '../providers/host-admission.js';
 import type {
   BoundProvider,
@@ -33,7 +37,6 @@ import {
   ContinuityCommitDeliveryError,
   type ContinuityCommitSettlement,
   type SemanticOperationHost,
-  type SemanticOperationSendAdmission,
   type SemanticOperationStartHandle,
   type SemanticOperationStartResult,
 } from './operation-supervisor.js';
@@ -52,7 +55,6 @@ import {
   type ProxyOperationPrepareCapacityResult,
   type ProxyOperationCancellationHold,
   type ProxyPreparedAppServerOperation,
-  type ProxyOperationSendResult,
 } from './protocol.js';
 
 function isSameHostRef(left: HostRef, right: HostRef): boolean {
@@ -87,7 +89,6 @@ function isSameHostRef(left: HostRef, right: HostRef): boolean {
  */
 
 export const SEMANTIC_OPERATION_CANCELLATION_TIMEOUT_MS = SIGTERM_GRACE_MS + SIGKILL_GRACE_MS;
-export const SEMANTIC_OPERATION_SEND_TIMEOUT_MS = 10_000;
 
 export class SemanticOperationCancellationTimeoutError extends Error {
   readonly code = 'semantic_operation_cancellation_timeout';
@@ -312,11 +313,6 @@ function buildExecutionRuntime(
 
 function operationKeyString(key: ProviderOperationKey): string {
   return `${key.jobId} ${key.operationId}`;
-}
-
-function activeContinuityTurnId(continuity: DerivedPersistedContinuity | null | undefined): string | null {
-  const turnId = continuity?.turnId ?? continuity?.brokerTurnId;
-  return typeof turnId === 'string' && turnId.length > 0 ? turnId : null;
 }
 
 type StagedOperation = {
@@ -1279,95 +1275,34 @@ export function createSemanticOperationRuntime(options: SemanticOperationRuntime
     cancelAndAwait,
   });
 
-  host.admitSend = ({ key, input }): SemanticOperationSendAdmission => {
+  host.admitSend = ({ key, input }): ProviderTurnSendAdmission => {
     const entry = state.staged.get(operationKeyString(key));
-    if (
-      state.closing ||
-      entry === undefined ||
-      entry.closed ||
-      entry.releaseRequested ||
-      entry.pendingStopCause !== null ||
-      entry.abortController.signal.aborted ||
-      entry.completionEmitted ||
-      entry.turnEnded
-    ) {
-      return { state: 'refused', code: 'turn_ended', reason: 'The current turn has ended.' };
-    }
-    if (
-      !entry.startCommitted ||
-      entry.providerTurnSubmission !== 'submitted' ||
-      !entry.continuityCommitted ||
-      entry.activeContinuitySettlement !== null
-    ) {
-      return { state: 'refused', code: 'turn_not_started', reason: 'The current turn is not steerable yet.' };
-    }
-    const appServer = entry.bound?.appServer;
-    const hostRef = entry.hostRef;
-    const hostPreparation = entry.hostPreparation;
-    const steering = entry.steering;
-    if (appServer === undefined || steering === null) {
-      return { state: 'refused', code: 'transport_unsupported', reason: 'The provider does not support send.' };
-    }
-    const continuity = entry.committedContinuity;
-    const providerTurnId = activeContinuityTurnId(continuity);
-    if (continuity === null || providerTurnId === null) {
-      return {
-        state: 'refused',
-        code: entry.turnClaimed ? 'turn_ended' : 'turn_not_started',
-        reason: 'The provider has no active turn.',
-      };
-    }
-    if (hostRef === null || hostPreparation === null) {
-      return { state: 'refused', code: 'control_unavailable', reason: 'The active provider host is unavailable.' };
-    }
-    const admission = steering.admit(continuity, input.clientMessageId);
-    if (admission.state === 'refused') return admission;
-    return {
-      state: 'admitted',
-      refuse: (outcome) => steering.reportOutcome(input.clientMessageId, outcome),
-      write: async (): Promise<ProxyOperationSendResult> => {
-        if (
-          state.closing ||
-          entry.closed ||
-          entry.releaseRequested ||
-          entry.pendingStopCause !== null ||
-          entry.abortController.signal.aborted ||
-          entry.completionEmitted ||
-          entry.turnEnded
-        ) {
-          const outcome = { state: 'refused', code: 'turn_ended', reason: 'The current turn has ended.' } as const;
-          steering.reportOutcome(input.clientMessageId, outcome);
-          return outcome;
-        }
-        const deadline = new AbortController();
-        const timer = runtime.time.setTimeout(() => {
-          deadline.abort(new Error('Provider send attempt exceeded its deadline.'));
-        }, SEMANTIC_OPERATION_SEND_TIMEOUT_MS);
-        timer.unref?.();
-        let outcome: ProviderSendOutcome;
-        try {
-          outcome = providerSendOutcomeSchema.parse(
-            await raceWithSignal(
-              appServer.send(hostRef, continuity, input, hostPreparation, deadline.signal),
-              deadline.signal,
-              () => {
-                throw deadline.signal.reason;
-              },
-            ),
-          );
-        } catch (error: unknown) {
-          outcome = { state: 'unknown', reason: errorMessage(error) };
-        } finally {
-          runtime.time.clearTimeout(timer);
-        }
-        try {
-          steering.reportOutcome(input.clientMessageId, outcome);
-          return outcome.state === 'delivered' ? { ...outcome, providerTurnId } : outcome;
-        } catch (error: unknown) {
-          return { state: 'unknown', reason: errorMessage(error) };
-        }
+    if (entry === undefined) return TURN_ENDED;
+    return admitProviderTurnSend(
+      {
+        appServer: entry.bound?.appServer,
+        steering: entry.steering,
+        hostRef: entry.hostRef,
+        hostPreparation: entry.hostPreparation,
+        continuity: entry.committedContinuity,
+        steerable:
+          entry.startCommitted &&
+          entry.providerTurnSubmission === 'submitted' &&
+          entry.continuityCommitted &&
+          entry.activeContinuitySettlement === null,
+        turnClaimed: entry.turnClaimed,
+        isOpen: () =>
+          !state.closing &&
+          !entry.closed &&
+          !entry.releaseRequested &&
+          entry.pendingStopCause === null &&
+          !entry.abortController.signal.aborted &&
+          !entry.completionEmitted &&
+          !entry.turnEnded,
       },
-    };
+      input,
+      runtime.time,
+    );
   };
 
   return {

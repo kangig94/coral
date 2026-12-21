@@ -22,11 +22,14 @@ import type {
   ProviderEventBody,
   ProviderRequest,
   ProviderRuntime,
+  ProviderSendInput,
   ProviderStopCause,
 } from '../../providers/contract.js';
+import type { ProviderTurnSendResult } from '../../providers/turn-send.js';
 import type {
   BoundProvider,
   BoundProviderAppServerExecutionRuntime,
+  BoundProviderHostPreparationInput,
   BoundProviderPreparedExecution,
 } from '../../providers/bound-provider-contract.js';
 
@@ -51,7 +54,7 @@ type PreparedProviderLaunchContext = Readonly<{
 }>;
 
 type PreparedProviderExecutionResult =
-  | Readonly<{ kind: 'local'; stream: AsyncIterable<ProviderEventBody> }>
+  | Readonly<{ kind: 'local'; stream: AsyncIterable<ProviderEventBody>; turn?: LocalAppServerTurn }>
   | Readonly<{ kind: 'proxied'; operationId: string }>
   | Readonly<{ kind: 'terminalized' }>
   | Readonly<{ kind: 'cancelled' }>;
@@ -137,6 +140,7 @@ import type { ExecutionFinisher } from '../finishing.js';
 import type { CommitContext, CommitEventsFn } from '../../store/append.js';
 import { SuccessionWriterParkedError } from '../../store/db.js';
 import { consumeJobStream } from './continuity-consumer.js';
+import { LocalAppServerTurn } from './local-app-server-turn.js';
 import { appendJobExecutionOutcomeAccepted, failedTerminalOutcome } from '../terminal/recording.js';
 import type { ProviderContinuityBlob } from '../conversation/continuity.js';
 import { toProviderRequest } from '../provider-request.js';
@@ -351,7 +355,7 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
   private readonly launching = new Set<string>();
   private readonly uncertainAdmissions = new Map<string, Promise<void>>();
   private readonly appServerJobs = new Set<string>();
-  private readonly localAppServerExecutions = new Set<string>();
+  private readonly localAppServerExecutions = new Map<string, LocalAppServerTurn>();
   // Once handoff quiesces a job, the dying generation must perform no
   // terminalization or local-ownership cleanup for it.
   private readonly quiescedAppServerJobs = new Set<string>();
@@ -369,6 +373,15 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
       this.localAppServerExecutions.has(executionKey(jobId, execution)) &&
       !this.quiescedAppServerJobs.has(executionKey(jobId, execution))
     );
+  }
+
+  /** Null when this coordinator runs no local app-server turn for the execution. */
+  sendToLocalAppServerExecution(
+    jobId: string,
+    execution: number,
+    input: ProviderSendInput,
+  ): Promise<ProviderTurnSendResult> | null {
+    return this.localAppServerExecutions.get(executionKey(jobId, execution))?.send(input) ?? null;
   }
 
   releaseProviderOperationLocalState(identity: ProviderOperationCleanupIdentity): boolean {
@@ -1586,17 +1599,19 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
     if (providerStream.kind === 'proxied') {
       return 'proxied';
     }
+    const { turn } = providerStream;
+    const conversationApi = this.executionConversationApi(jobId, execution);
     const consumed = await consumeJobStream({
       jobId,
       execution,
       decodeContinuity: (rawContinuity) => provider.decodeContinuity(rawContinuity),
       stream: providerStream.stream,
-      conversationApi: this.executionConversationApi(jobId, execution),
+      conversationApi: turn?.trackContinuity(conversationApi) ?? conversationApi,
       appendProgress: (message) => {
         if (this.quiescedAppServerJobs.has(executionKey(jobId, execution))) return;
         this.appendProgressEvent(jobId, message);
       },
-    });
+    }).finally(() => turn?.close());
     if (this.quiescedAppServerJobs.has(executionKey(jobId, execution))) return 'handed-off';
     if (consumed.kind === 'suspended') return 'suspended';
     const completion = this.trackAppServerWrite(jobId, execution, () =>
@@ -1904,7 +1919,7 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
       if (launch.signal.aborted) return { kind: 'cancelled' };
       const proxyPlacement = await this.activateAppServerProxyPlacement(prepared, launch);
       if (proxyPlacement !== undefined) return proxyPlacement;
-      const localPrepared = launch.provider.prepareExecution({
+      const preparation = {
         hostRoot: localProviderHostRoot(),
         request: launch.requestForRoute,
         persistedContinuity: launch.persistedContinuity,
@@ -1912,9 +1927,10 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
         protectedEnv: launch.operationEnvironment.env,
         platform: this.deps.runtime.env.platform(),
         storage: this.deps.runtime.storage,
-      });
+      };
+      const localPrepared = launch.provider.prepareExecution(preparation);
       if (localPrepared.kind !== 'app-server') throw new Error('Local placement requires an app-server provider.');
-      return this.executeLocalAppServerPlacement(localPrepared, launch);
+      return this.executeLocalAppServerPlacement(localPrepared, launch, preparation);
     }
     return this.executeStandalonePlacement(prepared, launch);
   }
@@ -1984,17 +2000,28 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
   private executeLocalAppServerPlacement(
     prepared: Extract<BoundProviderPreparedExecution, { kind: 'app-server' }>,
     launch: PreparedProviderLaunchContext,
+    hostPreparation: BoundProviderHostPreparationInput,
   ): Extract<PreparedProviderExecutionResult, { kind: 'local' }> {
-    const { runtime, jobId, execution } = launch;
+    const { provider, runtime, jobId, execution, signal } = launch;
     const ownsExecution = () => {
       const status = this.deps.progressStore.readStatus(jobId);
       return status?.execution === execution && status.finishing !== true && !isTerminalPhase(status.phase);
     };
-    this.localAppServerExecutions.add(executionKey(jobId, execution));
+    const turn = new LocalAppServerTurn({
+      provider,
+      hostPreparation: { ...hostPreparation, jobId },
+      signal,
+      time: this.deps.runtime.time,
+      recordSend: (message) => this.appendProgressEvent(jobId, message),
+      isHandedOff: () => this.quiescedAppServerJobs.has(executionKey(jobId, execution)),
+    });
+    this.localAppServerExecutions.set(executionKey(jobId, execution), turn);
     return {
       kind: 'local',
+      turn,
       stream: prepared.execute({
         ...runtime,
+        ...turn.callbacks,
         transport: 'app-server',
         onAppServerWaiting: ({ provider: observedProvider }) => {
           if (!ownsExecution()) return;
@@ -2010,6 +2037,7 @@ export class LaunchOrchestrator implements ProviderOperationCleanupOwner {
         },
         onHostRef: (hostRef: HostRef) => {
           if (!ownsExecution()) return;
+          turn.observeHostRef(hostRef);
           if (this.appServerHandoffQuiesced || this.quiescedAppServerJobs.has(executionKey(jobId, execution))) return;
           this.deps.progressStore.appendRuntimeStarted(jobId, {
             transport: 'app-server',

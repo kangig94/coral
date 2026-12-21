@@ -25,7 +25,8 @@ import type {
   WaitStreamRequest,
   WaitCarrierCoverage,
 } from '../jobs/wait/contract.js';
-import type { ProviderStopCause, UsageSummary } from '../providers/contract.js';
+import type { ProviderSendInput, ProviderStopCause, UsageSummary } from '../providers/contract.js';
+import type { ProviderTurnSendResult } from '../providers/turn-send.js';
 import type { InvocationContext } from '../runtime/invocation-context.js';
 import type { AbortResult } from '../jobs/contracts/abort-registry.js';
 import type { Runtime } from '../runtime/ports.js';
@@ -59,6 +60,12 @@ interface CoordinatorJobOps {
   observeWaitCarriers?(jobIds: readonly string[], signal: AbortSignal): Promise<WaitCarrierCoverage>;
   readWaitAdmission?(jobId: string, epochKey: string, session?: object): WaitAdmission | null;
   holdsLocalAppServerExecution?(jobId: string, execution: number): boolean;
+  /** Null when this service runs no local app-server turn for the execution. */
+  sendToLocalAppServerExecution?(
+    jobId: string,
+    execution: number,
+    input: ProviderSendInput,
+  ): Promise<ProviderTurnSendResult> | null;
   abort(jobIds: string[]): AbortResult;
   send(request: JobSendRequest, ctx: InvocationContext): Promise<JobSendResult>;
   waitStream(req: WaitStreamRequest): AsyncGenerator<WaitStreamEvent>;
@@ -139,6 +146,7 @@ export type ExecutionServiceDeps = {
   operations?: { stop(jobId: string, cause: ProviderStopCause): void };
   providerOperationCleanup?: ProviderOperationCleanupRegistrar;
   providerProxyAuthorityFor?: JobSendServiceDeps['authorityFor'];
+  sendToLocalAppServerExecution?: JobSendServiceDeps['sendToLocalExecution'];
   /**
    * Reports what is carrying each still-pending job, local-registry classification only. Optional because a
    * wait works without it — see `WaitCoordinatorDeps.observeCarriers` in `jobs/shell/wait.ts`.
