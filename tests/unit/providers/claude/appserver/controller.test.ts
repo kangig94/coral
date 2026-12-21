@@ -369,7 +369,7 @@ describe('SingleSessionController PTY lifecycle', () => {
     }
   });
 
-  it('fails a turn when an unterminated transcript line exceeds the cap', async () => {
+  it('completes a turn whose transcript line is longer than one transcript read', async () => {
     const fixture = createTranscriptFixture();
     const child = new FakeClaudeChild();
     const notifications: ControllerNotification[] = [];
@@ -395,20 +395,18 @@ describe('SingleSessionController PTY lifecycle', () => {
       });
       await controller.turnStart({ brokerTurnId: 'turn-1', prompt: 'hello' });
 
-      appendFileSync(fixture.transcriptPath, 'x'.repeat(MAX_BUFFER + 1));
+      const result = 'x'.repeat(MAX_BUFFER + 1);
+      appendFileSync(
+        fixture.transcriptPath,
+        JSON.stringify({ type: 'user', session_id: TEST_SESSION_ID, message: { role: 'user', content: 'hello' } }) +
+          `\n${assistantTranscriptLine(result)}\n${durationTranscriptLine(25)}\n`,
+      );
 
       await vi.advanceTimersByTimeAsync(2_000);
 
-      expect(notifications).toContainEqual(
-        expect.objectContaining({
-          method: 'turn/failed',
-          params: expect.objectContaining({
-            brokerTurnId: 'turn-1',
-            message: expect.stringContaining('transcript JSONL line exceeded'),
-          }),
-        }),
-      );
-      expect(controller.hasActiveTurn()).toBe(false);
+      const completed = notifications.find((notification) => notification.method === 'turn/completed');
+      expect(completed?.params).toMatchObject({ brokerTurnId: 'turn-1', isError: false });
+      expect((completed?.params as { result: string }).result.length).toBe(result.length);
     } finally {
       await controller.shutdown();
       fixture.cleanup();

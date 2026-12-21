@@ -238,6 +238,8 @@ The coordinator still owns what it is responsible for. `LocalOperationRegistry` 
 
 With no routable set for the job's executable identity, the route tries to acquire one and waits until that attempt settles or the request is cancelled. Concurrent requests for one identity share a single attempt. When no routable set results, the route returns explicit local authorization; the set limit refusing the acquisition and the acquisition failing are two causes of that. A refusal before activation, after a set was selected, can also authorize local placement.
 
+A new set starts its guardian, reaper, and proxy one after another, so the wait for its proxy endpoint covers the start of all three. It ends early when the guardian exits, and a cancelled acquisition waits no longer than one role's budget, because cleanup needs the proxy identity that the opened connection provides. The guardian's and reaper's adoption windows open when each records the proxy's containment, not when its process starts, because neither accepts a coordinator before then.
+
 ### Provider-host serviceability and recovery
 
 A provider host has three independent states. They answer different questions and must not be collapsed:
@@ -547,11 +549,15 @@ Jobs list selection belongs to the jobs domain reader: phase, provider, work-dir
 
 #### Sending to a running turn
 
-The coordinator calls `operation.send.v1` under the mutation policy `indeterminate: 'caller-reported'`. Send uncertainty returns to the caller without authorizing replay, fencing, settlement, or containment. A closed control channel still reports its independent channel incident. The proxy method uses the caller's deadline; the runner bounds the provider attempt and releases its temporary attachment when that attempt expires, without interrupting execution.
+A send reaches either a proxied operation or an execution this coordinator runs itself. Both use the admission and the bounded write in `src/providers/turn-send.ts`.
+
+For a proxied operation, the coordinator calls `operation.send.v1` under the mutation policy `indeterminate: 'caller-reported'`. Send uncertainty returns to the caller without authorizing replay, fencing, settlement, or containment. A closed control channel still reports its independent channel incident. The proxy method uses the caller's deadline; the runner bounds the provider attempt and releases its temporary attachment when that attempt expires, without interrupting execution.
 
 `OperationSupervisor` admits the send outside its stop/settle queue. Eligibility, replay-budget preflight, ordered send-record emission, and handoff to the write run in one synchronous section. The record is in the proxy replay ledger before the write starts; the proxy does not wait for the coordinator's store commit. A later write-time refusal can therefore leave a record, which does not prove delivery. Repeated `clientMessageId` values on the live operation share the original result and cannot append another record or write.
 
 The semantic runner uses current continuity only after its checkpoint commit is acknowledged and asks the kernel for steering admission. Bound send attaches a temporary lease to the staged operation's exact existing host, invokes its provider facet, and releases the attachment in `finally`. It never opens a replacement host to deliver a message. Capability and active-turn checks apply independently of the operation's cancellation mode.
+
+An app-server execution under local authorization has no proxy operation. `LocalAppServerTurn` owns its steering state, and `JobSendService` asks for it when no executing proxy operation exists. The progress record commits before the write, and an admitted `clientMessageId` keeps answering with its original result while the execution is still running here, even after the turn ends or handoff begins. A new message is refused once the execution is quiesced for handoff.
 
 #### Codex steering
 

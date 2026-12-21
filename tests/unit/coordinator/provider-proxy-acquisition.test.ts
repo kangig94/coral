@@ -1,5 +1,5 @@
 import { testIncarnation } from '#tests/helpers/process-incarnation.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   acquireProviderProxySet,
@@ -100,16 +100,19 @@ const live = (): AbortSignal => new AbortController().signal;
 describe('provider proxy set acquisition', () => {
   it('publishes the set only after every step has passed', async () => {
     const recorded = steps();
+    const establishControl = vi.spyOn(recorded.steps, 'establishControl');
+    const deadlineSignal = live();
 
     const result = await acquireProviderProxySet({
       steps: recorded.steps,
       time: immediateRetryTime,
       acceptHold: acceptHoldForTest,
-      deadlineSignal: live(),
+      deadlineSignal,
     });
 
     expect(result).toEqual({ kind: 'acquired', set: SET, publicationReceipt: PUBLICATION_RECEIPT });
     expect(recorded.log).toEqual(['capsules', 'spawn', 'control']);
+    expect(establishControl.mock.lastCall?.[2]).toBe(deadlineSignal);
   });
 
   it('keeps unwinding after a cleanup action fails, and names what it left behind', async () => {

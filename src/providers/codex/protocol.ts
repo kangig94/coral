@@ -71,6 +71,8 @@ export interface ThreadResumeParams {
   sandbox?: string;
   serviceTier?: 'default' | 'fast' | 'flex';
   config: Readonly<Record<string, unknown>>;
+  /** @wire openai:codex — otherwise the response carries every past turn, images and command output included. */
+  excludeTurns: true;
 }
 
 interface ThreadResumeResponse {

@@ -1,11 +1,9 @@
 import { enqueueProviderHost, providerCustodyTicket } from '#tests/helpers/provider-custody.js';
+import type { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobRuntime } from '#src/jobs/records.js';
 import { LaunchCoordinator } from '#src/coordinator/live/admission.js';
-import {
-  type ProviderServerCleanupHoldAcceptor,
-  PROVIDER_SERVER_MAX_JSONL_LINE_BYTES,
-} from '#src/providers/app-server-transport.js';
+import type { ProviderServerCleanupHoldAcceptor } from '#src/providers/app-server-transport.js';
 import { SimulationRuntime } from '#tools/simulation/runtime.js';
 import { flushMicrotasks } from '#tools/simulation/core/virtual-time.js';
 
@@ -111,9 +109,9 @@ describe('durable transport', () => {
     expect(completed).toBe(true);
   });
 
-  it('closes provider servers that emit an oversized JSONL line', async () => {
+  it('delivers a message whose line is far larger than one pipe read', async () => {
     const runtime = new SimulationRuntime();
-    enqueueProviderHost(runtime, { close: null, stdout: 'x'.repeat(PROVIDER_SERVER_MAX_JSONL_LINE_BYTES + 1) });
+    enqueueProviderHost(runtime, { close: null });
     const coordinator = new LaunchCoordinator({ runtime });
     const handle = await coordinator.spawnProviderServer(
       { custodyTicket: providerCustodyTicket, provider: 'codex', command: 'fixture', args: [] },
@@ -123,10 +121,17 @@ describe('durable transport', () => {
       acceptHold,
     );
     if ('kind' in handle) throw new Error('expected provider server');
-    await advance(runtime, 1);
-    await expect(handle.closePromise).resolves.toMatchObject({
-      data: { code: 'provider_server_line_too_large', maxLineBytes: PROVIDER_SERVER_MAX_JSONL_LINE_BYTES },
-    });
+    const received: unknown[] = [];
+    handle.onNotification((message) => received.push(message));
+    const message = { method: 'item/completed', params: { image: 'x'.repeat(11 * 1024 * 1024) } };
+    const line = `${JSON.stringify(message)}\r\n`;
+    const stdout = handle.child.stdout as unknown as EventEmitter;
+    for (let start = 0; start < line.length; start += 1024 * 1024) {
+      stdout.emit('data', Buffer.from(line.slice(start, start + 1024 * 1024)));
+    }
+
+    expect(received).toEqual([message]);
+    expect(handle.isClosed()).toBe(false);
   });
 
   it('closes provider servers that emit a malformed JSON-RPC message', async () => {

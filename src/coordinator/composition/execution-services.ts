@@ -186,6 +186,13 @@ function createExecutionServiceRegistry(input: {
       operations: { stop: (jobId, cause) => providerOperationReconciler.requestStop(jobId, cause) },
       providerOperationCleanup,
       providerProxyAuthorityFor: input.providerProxyAuthorityFor,
+      sendToLocalAppServerExecution: (jobId, execution, message) => {
+        for (const service of services.values()) {
+          const sent = service.sendToLocalAppServerExecution?.(jobId, execution, message) ?? null;
+          if (sent !== null) return sent;
+        }
+        return null;
+      },
       observeCarriers: createObserveCarriers(
         {
           getDb: () => getProgressStore().getDb(),

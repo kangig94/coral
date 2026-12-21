@@ -72,10 +72,8 @@ import {
 } from '#src/coordinator/services/provider-proxy-operation-activation.js';
 import { OperationSupervisor } from '#src/provider-proxy/operation-supervisor.js';
 import { type ProxyAppServerHostAuthority } from '#src/provider-proxy/provider-root-authority.js';
-import {
-  createSemanticOperationRuntime,
-  SEMANTIC_OPERATION_SEND_TIMEOUT_MS,
-} from '#src/provider-proxy/semantic-operation-runner.js';
+import { createSemanticOperationRuntime } from '#src/provider-proxy/semantic-operation-runner.js';
+import { PROVIDER_TURN_SEND_TIMEOUT_MS } from '#src/providers/turn-send.js';
 import {
   asJointActivationReceipt,
   asJointContainmentReceipt,
@@ -1493,7 +1491,7 @@ describe('semantic-operation send admission', () => {
     await h.checkpoint();
     await h.ack();
     const pending = h.sendMessage();
-    await vi.advanceTimersByTimeAsync(SEMANTIC_OPERATION_SEND_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(PROVIDER_TURN_SEND_TIMEOUT_MS);
     await expect(pending).resolves.toMatchObject({ state: 'unknown' });
     expect(h.send.mock.calls[0]?.[4]?.aborted).toBe(true);
     expect(h.executionRuntime.signal.aborted).toBe(false);

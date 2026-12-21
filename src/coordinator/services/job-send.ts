@@ -27,6 +27,8 @@ import { canonicalWorkDirWireSchema, type CanonicalWorkDir } from '../../runtime
 import { sameEpoch } from '../../store/epoch/identity.js';
 import { assertNever } from '../../infra/error-format.js';
 import type { JobStatus } from '../../jobs/records.js';
+import type { ProviderSendInput } from '../../providers/contract.js';
+import type { ProviderTurnSendResult } from '../../providers/turn-send.js';
 import { readProviderOperationForJob } from '../../store/provider-operation-journal.js';
 import type { ProviderOperationRecord } from '../../store/provider-operation-record.js';
 import {
@@ -56,6 +58,12 @@ export interface JobSendServiceDeps {
   authorityFor(
     identity: ProviderProxySetIdentity,
   ): Pick<DurableProviderProxyOperationAuthority, 'sendOperation'> | null;
+  /** Null when no coordinator service runs this execution itself. */
+  sendToLocalExecution(
+    jobId: string,
+    execution: number,
+    input: ProviderSendInput,
+  ): Promise<ProviderTurnSendResult> | null;
 }
 
 const closedSteer = (): JobSendResult => ({
@@ -263,8 +271,19 @@ export class JobSendService {
       this.deps.time,
       request.conversationReadDeadline,
     );
-    if (operation.state === 'refused') return operation;
-    return this.deliverSteer(request, operation.record);
+    switch (operation.state) {
+      case 'refused':
+        return operation;
+      case 'executing':
+        return this.deliverSteer(request, operation.record);
+      case 'not-proxied':
+        return (
+          this.deps.sendToLocalExecution(request.jobId, request.target.execution, {
+            text: request.input,
+            clientMessageId: request.clientMessageId,
+          }) ?? { state: 'refused', code: 'turn_not_started', reason: 'The job turn has not started.' }
+        );
+    }
   }
 
   private validateSteerTarget(request: JobSendRequest, status: JobStatus): JobSendResult | null {
@@ -297,6 +316,7 @@ export class JobSendService {
     jobId: string,
   ):
     | { state: 'executing'; record: Extract<ProviderOperationRecord, { phase: 'executing' }> }
+    | { state: 'not-proxied' }
     | Extract<JobSendResult, { state: 'refused' }> {
     const record = readProviderOperationForJob(this.deps.progressStore.getDb(), jobId);
     if (
@@ -305,8 +325,7 @@ export class JobSendService {
       (record?.phase === 'activation-resolution-pending' && record.onNeverStarted.kind === 'terminal-aborted')
     )
       return { state: 'refused', code: 'job_not_running', reason: 'The job is being stopped.' };
-    if (record === null || record.phase !== 'executing')
-      return { state: 'refused', code: 'turn_not_started', reason: 'The job turn has not started.' };
+    if (record === null || record.phase !== 'executing') return { state: 'not-proxied' };
     return { state: 'executing', record };
   }
 

@@ -72,6 +72,7 @@ it.each(['open', 'first-heartbeat'] as const)(
       await expect(result).rejects.toBeInstanceOf(ProviderProxyRoleControlUnavailableError);
       const unavailable = await result.catch((e: unknown) => e);
       expect(unavailable).toMatchObject({
+        message: expect.stringContaining(`${plan.role} ${stage === 'open' ? plan.openMethod : plan.heartbeatMethod}`),
         cause: error,
         incident: { kind: stage === 'open' ? 'role-open-indeterminate' : 'role-heartbeat-indeterminate' },
       });

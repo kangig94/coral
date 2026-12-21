@@ -1,6 +1,7 @@
 import { ProviderProxySetInheritanceCorruptionError } from '../../services/provider-proxy-set/identity.js';
 import type { z } from 'zod';
 
+import type { ChildProcessLike } from '../../../infra/port-types.js';
 import { PROXY_CONTROL_RPC_TIMEOUT_MS } from '../../../provider-proxy/protocol.js';
 import { PROXY_CONTROL_ESTABLISH_READY_MS } from '../../../provider-proxy/orphan-deadline.js';
 import type { ProxyControlProtocolErrorCode } from '../../../provider-proxy/protocol.js';
@@ -24,6 +25,27 @@ import { heartbeatOnce } from './heartbeat.js';
 export const ESTABLISH_CONTROL_CONNECT_TIMEOUT_MS = 2_000;
 export const ESTABLISH_CONTROL_RETRY_INTERVAL_MS = 20;
 export const ESTABLISH_CONTROL_READY_DEADLINE_MS = PROXY_CONTROL_ESTABLISH_READY_MS;
+/** Must cover the whole role start chain; see startProviderGuardianRole in src/provider-proxy/role-main.ts. */
+export const ESTABLISH_FRESH_SET_READY_DEADLINE_MS = 3 * PROXY_CONTROL_ESTABLISH_READY_MS;
+
+export function freshSetConnectRetry(
+  retry: RoleConnectRetryOptions,
+  guardian: Pick<ChildProcessLike, 'exitCode' | 'signalCode'>,
+  acquisitionSignal: AbortSignal,
+): RoleConnectRetryOptions {
+  // The undo cannot reap a proxy whose identity was never read, so a cancelled start still gets one role's budget.
+  const cancellableFrom = retry.monotonicNow() + BigInt(retry.overallDeadlineMs);
+  return {
+    ...retry,
+    overallDeadlineMs: ESTABLISH_FRESH_SET_READY_DEADLINE_MS,
+    futility: () => {
+      if (acquisitionSignal.aborted && retry.monotonicNow() >= cancellableFrom)
+        return 'The acquisition was cancelled before its proxy was ready.';
+      const exit = guardian.exitCode ?? guardian.signalCode;
+      return exit === null ? null : `The guardian exited (${exit}) before its proxy was ready.`;
+    },
+  };
+}
 
 export type ProviderProxyRoleOpenMethod =
   | 'control.open.v1'
@@ -91,7 +113,11 @@ export class ProviderProxyRoleControlUnavailableError extends Error {
   readonly incident: ProviderProxyRoleControlAvailabilityIncident;
 
   constructor(incident: ProviderProxyRoleControlAvailabilityIncident, options?: ErrorOptions) {
-    super('Provider proxy role control is temporarily unavailable.', options);
+    const failedAt = 'stage' in incident ? incident.stage : incident.method;
+    super(
+      `Provider proxy role control is temporarily unavailable (${incident.kind}, ${incident.role} ${failedAt}).`,
+      options,
+    );
     this.name = 'ProviderProxyRoleControlUnavailableError';
     this.incident = incident;
     Object.setPrototypeOf(this, ProviderProxyRoleControlUnavailableError.prototype);
@@ -152,7 +178,7 @@ export class ProviderProxyRoleControlRemoteError extends Error {
   ) {
     const remoteFailure = requireRemoteFailure(error);
     super(
-      `Provider proxy role control returned a definitive remote failure: ${remoteFailureDiagnostic(remoteFailure)}.`,
+      `Provider proxy ${role} answered ${method ?? stage} with a definitive remote failure: ${remoteFailureDiagnostic(remoteFailure)}.`,
       {
         cause: error,
       },

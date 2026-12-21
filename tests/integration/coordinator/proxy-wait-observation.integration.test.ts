@@ -19,6 +19,7 @@ import { JobStore } from '#src/jobs/store.js';
 import { jobsRegistry } from '#src/jobs/events.js';
 import type { WaitStreamEvent } from '#src/jobs/wait/contract.js';
 import type { CarrierWaitObservation } from '#src/jobs/shell/wait.js';
+import type { ProviderAppServerRuntime, ProviderRequest } from '#src/providers/contract.js';
 import { ProviderRegistry } from '#src/providers/registry.js';
 import { createRealRuntime } from '#src/runtime/real.js';
 import { currentCoralStoreFormat } from '#src/store-format.js';
@@ -69,6 +70,16 @@ it('observes a progressing local app-server placement through production assembl
   const turnExited = new Promise<void>((resolve) => {
     markTurnExited = resolve;
   });
+  const localSession = {
+    session: {
+      rpc: async <R>() => ({}) as R,
+      subscribe: () => () => {},
+      closed: new Promise<Error | void>(() => {}),
+    },
+    hostRef: { provider: 'codex', fingerprint: 'f'.repeat(64), instanceId: 'local', leaseMode: 'shared' as const },
+    close: () => {},
+  };
+  const deliver = vi.fn(async () => ({ state: 'delivered' as const }));
   const definition = defineFakeProvider({
     name: 'codex',
     appServerLifecycle: {
@@ -81,10 +92,19 @@ it('observes a progressing local app-server placement through production assembl
         idleRetirement: 'never',
       },
       interrupt: async () => {},
+      send: deliver,
       finalizeInterrupted: () => ({ kind: 'preserve' }),
     },
-    execute: async function* () {
+    execute: async function* (_request: ProviderRequest, turn: ProviderAppServerRuntime) {
       try {
+        turn.onProviderSteering?.({ admit: () => ({ state: 'admitted' }), reportOutcome: () => {} });
+        turn.onProviderTurnStart?.();
+        yield {
+          kind: 'continuity' as const,
+          conversationRef: 'thread-local',
+          resumable: true,
+          providerContinuity: { threadId: 'thread-local', turnId: 'turn-local' },
+        };
         yield { kind: 'progress' as const, message: 'local turn progressing' };
         await turnFinished;
         yield* streamProviderTerminal({ content: 'done', outcome: { kind: 'completed' }, durationMs: 1 });
@@ -99,16 +119,8 @@ it('observes a progressing local app-server placement through production assembl
     acceptTurnContainment: () => {
       throw new Error('fixture emits authoritative terminals only');
     },
-    openSession: async () => ({
-      session: {
-        rpc: async <R>() => ({}) as R,
-        subscribe: () => () => {},
-        closed: new Promise<Error | void>(() => {}),
-      },
-      hostRef: { provider: 'codex', fingerprint: 'f'.repeat(64), instanceId: 'local', leaseMode: 'shared' },
-      close: () => {},
-    }),
-    attachSession: async () => null,
+    openSession: async () => localSession,
+    attachSession: async () => localSession,
   });
   const route = vi.fn(() => null);
   const awaitRoute = vi.fn(async () => null);
@@ -183,6 +195,19 @@ it('observes a progressing local app-server placement through production assembl
     expect(registry.stateForJob(jobId)).toBeNull();
     expect(readProviderOperationForJob(db, jobId)).toBeNull();
     expect(launchCoordinator.reservationFor(jobId)).not.toBeNull();
+    await expect(
+      service.send(
+        {
+          projectRoot: ctx.projectRoot,
+          jobId,
+          input: 'steer the local turn',
+          clientMessageId: randomUUID(),
+          target: { mode: 'steer', execution: 1, requestedSeq: launch.requestedSeq, sourceEpoch: launch.epochKey },
+        },
+        ctx,
+      ),
+    ).resolves.toEqual({ state: 'delivered', providerTurnId: 'turn-local' });
+    expect(deliver).toHaveBeenCalledOnce();
     const events: WaitStreamEvent[] = [];
     for await (const event of service.waitStream({ jobIds: [jobId], timeoutSeconds: 0.01 })) events.push(event);
     const waiting = events.find((event) => event.type === 'waiting');

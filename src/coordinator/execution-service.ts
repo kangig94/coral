@@ -34,6 +34,8 @@ import { JobAbortService } from './services/job-abort.js';
 import { JobSendService, type JobSendRequest } from './services/job-send.js';
 import { refuseLaunch } from '../jobs/launch.js';
 import type { JobSendResult } from '../jobs/send.js';
+import type { ProviderSendInput } from '../providers/contract.js';
+import type { ProviderTurnSendResult } from '../providers/turn-send.js';
 import { JobWaitService } from './services/job-wait.js';
 import { RecoveryService } from './services/recovery/service.js';
 import { appendProviderTerminalInCommit } from './services/terminal-materializer.js';
@@ -209,6 +211,8 @@ export class ExecutionService implements RecoveryCapableService, ProjectRequestP
       currentJobEpochKey: () => this.launchOrchestrator.currentJobEpochKey(),
       resume: (request, requestCtx) => this.resumeContinuation(request, requestCtx),
       authorityFor: (identity) => deps.providerProxyAuthorityFor?.(identity) ?? null,
+      sendToLocalExecution: (jobId, execution, message) =>
+        deps.sendToLocalAppServerExecution?.(jobId, execution, message) ?? null,
     });
   }
 
@@ -238,6 +242,14 @@ export class ExecutionService implements RecoveryCapableService, ProjectRequestP
 
   holdsLocalAppServerExecution(jobId: string, execution: number): boolean {
     return this.launchOrchestrator.holdsLocalAppServerExecution(jobId, execution);
+  }
+
+  sendToLocalAppServerExecution(
+    jobId: string,
+    execution: number,
+    input: ProviderSendInput,
+  ): Promise<ProviderTurnSendResult> | null {
+    return this.launchOrchestrator.sendToLocalAppServerExecution(jobId, execution, input);
   }
 
   private runWithInvocationScope<T>(ctx: InvocationContext, run: () => T): T {

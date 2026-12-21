@@ -81,6 +81,7 @@ function harness({
     .fn<NonNullable<ReturnType<JobSendServiceDeps['authorityFor']>>['sendOperation']>()
     .mockResolvedValue({ state: 'delivered', providerTurnId: 'turn-1' });
   const authorityFor = vi.fn<JobSendServiceDeps['authorityFor']>(() => ({ sendOperation }));
+  const sendToLocalExecution = vi.fn<JobSendServiceDeps['sendToLocalExecution']>(() => null);
   const restore = vi.fn();
   const activate = vi.fn();
   const resume = vi.fn<JobSendServiceDeps['resume']>(async (request) => {
@@ -107,6 +108,7 @@ function harness({
     currentJobEpochKey: () => 'epoch',
     resume,
     authorityFor,
+    sendToLocalExecution,
   };
   const service = () => new JobSendService(deps);
   const target = (mode: JobSendTarget['mode'], execution = 1): JobSendTarget => {
@@ -134,6 +136,7 @@ function harness({
     readStatus,
     sendOperation,
     authorityFor,
+    sendToLocalExecution,
     resume,
     restore,
     activate,
@@ -245,6 +248,19 @@ describe('JobSendService bound admission', () => {
     live.authorityFor.mockReturnValue(null);
     expect(await live.service().send(live.request(), ctx)).toMatchObject({ code: 'control_unavailable' });
     expect(live.sendOperation).not.toHaveBeenCalled();
+  });
+
+  it('delivers to the turn this coordinator runs itself when no proxy operation exists', async () => {
+    const h = harness({ record: null });
+    h.sendToLocalExecution.mockResolvedValue({ state: 'delivered', providerTurnId: 'turn-local' });
+
+    expect(await h.service().send(h.request(), ctx)).toEqual({ state: 'delivered', providerTurnId: 'turn-local' });
+
+    expect(h.sendToLocalExecution).toHaveBeenCalledExactlyOnceWith(EXECUTION_JOB_ID, 1, {
+      text: 'next input',
+      clientMessageId: messageId,
+    });
+    expect(h.authorityFor).not.toHaveBeenCalled();
   });
 
   it('refuses stop intent before contacting authority', async () => {
