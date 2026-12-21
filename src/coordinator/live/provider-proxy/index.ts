@@ -144,6 +144,8 @@ export interface ProviderProxyAcquisitionSteps {
   establishControl(
     registerUndo: (undo: AcquisitionUndo) => void,
     assertPublicationMayBegin: () => void,
+    /** Its abort must cut the wait for roles that are still starting down to one role's budget. */
+    signal: AbortSignal,
   ): Promise<ProviderProxyControlEstablishmentDisposition>;
 }
 
@@ -387,6 +389,7 @@ export async function acquireProviderProxySet(
           throw new PublicationDeadlineElapsedError('the acquisition deadline elapsed before the set was published');
         }
       },
+      options.deadlineSignal,
     ),
   );
   if (control.kind === 'provider_proxy_acquisition_failed' || control.kind === 'provider_proxy_acquisition_held') {

@@ -215,6 +215,11 @@ export type EnforcerDeadlineStateMachine<Scope extends symbol> = Readonly<{
   /** Recovery grants must name the same orphan timeout this role was bootstrapped to enforce. */
   orphanTimeoutMs(): number;
   bounds(): ProviderProxyEnforcerBounds<Scope>;
+  /**
+   * Opens the adoption window at the recorded containment. No coordinator can open this role before that record
+   * exists, so time spent starting the set's processes must not be charged against its adoption.
+   */
+  beginAdoptionWindow(): void;
   /** Mints and installs the tenancy's first challenge in one act; the challenge travels back in the result. */
   issueFirstChallenge(): DeadlineChallengeIssueResult;
   /** Whether recent evidence still satisfies this enforcer's live-control act preconditions. */
@@ -338,6 +343,10 @@ export function createEnforcerDeadlineStateMachine<Scope extends symbol>(
     // those acts to change disposition; it does not itself end the tenancy.
     controlIsLive: (): boolean => evidence.isControlLive(clock.now()),
     bounds,
+    beginAdoptionWindow: (): void => {
+      if (state !== 'accepting-control' || holderAuthority.phase() !== 'acquisition-provisional') return;
+      evidence.restartBeforeTenancy(clock.now());
+    },
     issueFirstChallenge: (): DeadlineChallengeIssueResult => {
       const now = sampleBeforeQueuedWork();
       if (now === null) return { accepted: false, reason: 'teardown-latched' };

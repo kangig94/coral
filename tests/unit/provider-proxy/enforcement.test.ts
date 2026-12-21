@@ -86,6 +86,7 @@ function createHarness(options: {
     holderCheckAccelerated: options.accelerated ?? false,
   };
   const latchTeardown = vi.fn();
+  const beginAdoptionWindow = vi.fn();
   const markContainmentAbsent = vi.fn();
   let completeDecision!: () => void;
   const decisionCompleted = new Promise<void>((resolve) => {
@@ -124,7 +125,7 @@ function createHarness(options: {
 
   const enforcer = createArmedEnforcer({
     clock,
-    deadlines: { bounds: () => bounds, latchTeardown, markContainmentAbsent, renewHolderCheck },
+    deadlines: { beginAdoptionWindow, bounds: () => bounds, latchTeardown, markContainmentAbsent, renewHolderCheck },
     containment: CONTAINMENT,
     containmentEnvironment: {
       failureDomain: options.failureDomain,
@@ -165,6 +166,7 @@ function createHarness(options: {
     violations,
     signalContainment,
     observeContainmentLiveness,
+    beginAdoptionWindow,
     latchTeardown,
     markContainmentAbsent,
     renewHolderCheck,
@@ -190,6 +192,14 @@ function createHarness(options: {
 }
 
 describe('armed provider-proxy enforcer — pre-publication clock bound (unchanged by this batch)', () => {
+  it('opens the adoption window when it is armed', () => {
+    const harness = createHarness({ adoptionInMs: 1_000 });
+
+    harness.enforcer.arm();
+
+    expect(harness.beginAdoptionWindow).toHaveBeenCalledOnce();
+  });
+
   it('holds a reap failure rather than claiming absence', async () => {
     // A recorded root that ignores both signals must not be reported as absent.
     const harness = createHarness({

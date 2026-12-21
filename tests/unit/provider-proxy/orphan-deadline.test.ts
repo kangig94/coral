@@ -79,6 +79,30 @@ describe('AC5 — a late heartbeat from a recovering coordinator is accepted onc
   });
 });
 
+describe('adoption window', () => {
+  it('lets a coordinator open a role whose set took longer to start than the window itself', () => {
+    const fake = createFakeClock(guardianClockScope, 0);
+    const deadlines = createEnforcerDeadlineStateMachine(fake.clock, configuration(), policy('c'), installedHolder());
+    fake.set(DEFAULT_PROVIDER_PROXY_ORPHAN_TIMEOUT_MS);
+
+    deadlines.beginAdoptionWindow();
+
+    expect(deadlines.issueFirstChallenge()).toEqual({ accepted: true, challenge: 'c-1' });
+  });
+
+  it('does not extend a tenancy that has already begun', () => {
+    const fake = createFakeClock(guardianClockScope, 0);
+    const deadlines = createEnforcerDeadlineStateMachine(fake.clock, configuration(), policy('c'), installedHolder());
+    mustAccept(deadlines.issueFirstChallenge());
+    const before = deadlines.bounds();
+    fake.set(5_000);
+
+    deadlines.beginAdoptionWindow();
+
+    expect(fake.clock.compare(deadlines.bounds().adoptionDeadline, before.adoptionDeadline)).toBe(0);
+  });
+});
+
 it('advances the enforcer deadlines on every accepted echo', () => {
   const fake = createFakeClock(guardianClockScope, 0);
   const deadlines = createEnforcerDeadlineStateMachine(fake.clock, configuration(), policy('echo'), installedHolder());

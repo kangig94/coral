@@ -127,6 +127,7 @@ function deadlinesFor<Scope extends symbol>(clock: MonotonicClock<Scope>): Enfor
     admitSuccessor: () => ({ accepted: true, challenge: 'challenge' }) as const,
     reattachControl: () => ({ accepted: true }) as const,
     echoChallenge: () => ({ accepted: true, nextChallenge: 'next-challenge' }) as const,
+    beginAdoptionWindow: () => {},
     observeEof: () => {},
     observePairingLoss: () => {},
     latchTeardown: () => {},

@@ -43,6 +43,11 @@ export class ControlLeaseEvidence<Scope extends symbol> {
     this.#lastRoundTripEvidenceAt = startedAt;
   }
 
+  /** Moves the pre-tenancy bound. A granted tenancy may be extended by its own round trips only. */
+  restartBeforeTenancy(startedAt: MonotonicInstant<Scope>): void {
+    if (this.#pendingChallenge === null) this.#lastRoundTripEvidenceAt = startedAt;
+  }
+
   lastRoundTripEvidenceAt(): MonotonicInstant<Scope> {
     return this.#lastRoundTripEvidenceAt;
   }

@@ -18,10 +18,9 @@ import { proxySetFingerprintFromSpec } from '../../../providers/host-identity.js
 
 /**
  * How long one guardian/reaper/proxy set acquisition — spawn, the three-role handshake, and its own cleanup
- * on failure — may run before this file gives up on it. `establishControl` connects the proxy, then the
- * guardian, then the reaper in sequence, each retrying up to its own 10s deadline
- * (`ESTABLISH_CONTROL_READY_DEADLINE_MS`), so a slow-but-legitimate real spawn can legitimately spend close
- * to three times that before this deadline is the honest read of "this attempt is not going to finish".
+ * on failure — may run before this file gives up on it. It must exceed the budget for starting all three
+ * roles (`ESTABLISH_FRESH_SET_READY_DEADLINE_MS`) plus an open exchange with the guardian and the reaper, or a
+ * slow-but-legitimate start is abandoned before its own deadline.
  */
 const PROVIDER_PROXY_SET_ACQUISITION_DEADLINE_MS = 45_000;
 

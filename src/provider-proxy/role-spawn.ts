@@ -424,6 +424,8 @@ export type RoleConnectRetryOptions = Readonly<{
   overallDeadlineMs: number;
   monotonicNow(): bigint;
   sleep(ms: number): Promise<void>;
+  /** Why no later attempt can succeed. The remaining budget must not be waited out once this is known. */
+  futility?(): string | null;
 }>;
 
 /**
@@ -448,6 +450,8 @@ export async function connectRoleControlWithRetry(
     try {
       return await connectControlClient(socketPath, timer, options.connectTimeoutMs, onProviderEvent);
     } catch (error: unknown) {
+      const futility = options.futility?.() ?? null;
+      if (futility !== null) throw new Error(futility, { cause: error });
       if (options.monotonicNow() >= deadlineMonotonicMs) throw error;
       await options.sleep(options.retryIntervalMs);
     }

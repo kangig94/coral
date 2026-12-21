@@ -65,6 +65,7 @@ import {
   ESTABLISH_CONTROL_CONNECT_TIMEOUT_MS,
   ESTABLISH_CONTROL_READY_DEADLINE_MS,
   ESTABLISH_CONTROL_RETRY_INTERVAL_MS,
+  freshSetConnectRetry,
 } from './role-control.js';
 import { createProviderProxySetAuthority } from './set-authority.js';
 import {
@@ -439,7 +440,7 @@ async function spawnProviderProxyGuardian(
   };
 }
 
-async function establishProviderProxyRoleSessions(
+export async function establishProviderProxyRoleSessions(
   options: ProviderProxyAcquisitionStepsOptions,
   setMinted: MintedSet,
   spawnedGuardian: SpawnedRoleProcess,
@@ -447,13 +448,15 @@ async function establishProviderProxyRoleSessions(
   opened: ControlClient[],
   timer: ReturnType<typeof runtimeControlTimer>,
   retry: RoleConnectRetryOptions,
+  signal: AbortSignal,
   heartbeatAssembly: ReturnType<typeof createProviderProxyAuthorityHeartbeatAssembly>,
 ) {
   const { coordinatorIdentity } = options;
   const { generation, flavor, buildSetId } = coordinatorIdentity;
   const hostFingerprint = options.hostFingerprint;
 
-  const proxySession = await establishRoleControl(opened, timer, retry, {
+  const proxyRetry = freshSetConnectRetry(retry, spawnedGuardian.child, signal);
+  const proxySession = await establishRoleControl(opened, timer, proxyRetry, {
     role: 'proxy',
     endpoint: setMinted.proxyEndpoint,
     openMethod: 'control.open.v1',
@@ -651,6 +654,7 @@ async function establishProviderProxyControl(
   state: ProviderProxyAcquisitionState,
   registerUndo: (undo: AcquisitionUndo) => void,
   assertPublicationMayBegin: () => void,
+  signal: AbortSignal,
 ): ReturnType<ProviderProxyAcquisitionSteps['establishControl']> {
   const { runtime } = options;
 
@@ -689,6 +693,7 @@ async function establishProviderProxyControl(
       opened,
       timer,
       retry,
+      signal,
       heartbeatAssembly,
     );
     guardianTeardownClient = guardianSession.client;
@@ -781,7 +786,7 @@ export function createProviderProxyAcquisitionSteps(
 
     spawnGuardian: () => spawnProviderProxyGuardian(options, state, deadlineConfiguration),
 
-    establishControl: (registerUndo, assertPublicationMayBegin) =>
-      establishProviderProxyControl(options, state, registerUndo, assertPublicationMayBegin),
+    establishControl: (registerUndo, assertPublicationMayBegin, signal) =>
+      establishProviderProxyControl(options, state, registerUndo, assertPublicationMayBegin, signal),
   };
 }

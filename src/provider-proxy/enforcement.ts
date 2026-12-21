@@ -29,7 +29,7 @@ import { providerProxyDisappearanceReceipt } from './protocol.js';
 /** The subset of the deadline machine this loop drives. */
 export type EnforcementDeadlineMachine<Scope extends symbol> = Pick<
   EnforcerDeadlineStateMachine<Scope>,
-  'bounds' | 'latchTeardown' | 'markContainmentAbsent' | 'renewHolderCheck'
+  'beginAdoptionWindow' | 'bounds' | 'latchTeardown' | 'markContainmentAbsent' | 'renewHolderCheck'
 >;
 
 /** How the enforcement loop schedules its own wakeups. Injected so the bound is testable. */
@@ -573,6 +573,7 @@ export function createArmedEnforcer<Scope extends symbol>(options: ArmedEnforcer
       if (state.armedGeneration !== null) return;
       const generation = Symbol('armed-enforcer-generation');
       state.armedGeneration = generation;
+      options.deadlines.beginAdoptionWindow();
       schedule(generation);
     },
     disarm(): void {
