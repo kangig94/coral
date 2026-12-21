@@ -485,6 +485,7 @@ export function mapThreadResumeParams(
     sandbox: resolveCodexSandbox(request.bypassPermissions),
     // Codex 0.167.0 otherwise retains the writer flock after unsubscribe (scratch probe).
     config: { ...threadConfig, thread_unload_delay_secs: 0 },
+    excludeTurns: true,
     ...(serviceTier && { serviceTier }),
   };
 }

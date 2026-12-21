@@ -13,7 +13,7 @@ import {
 import { durableWrapperEntrypoint } from '../runtime/wrapper-entrypoint.js';
 import { errorMessage } from '../infra/error-format.js';
 import { buildJsonRpcError } from '../infra/json-rpc.js';
-import { MAX_BUFFER, SIGTERM_GRACE_MS } from '../infra/process-constants.js';
+import { SIGTERM_GRACE_MS } from '../infra/process-constants.js';
 import type { ChildProcessLike } from '../infra/port-types.js';
 import type { ProcessIncarnation } from '../infra/node-process.js';
 import type { Runtime } from '../runtime/ports.js';
@@ -56,24 +56,10 @@ import type {
 
 export type ProviderResponseObservationSink = HostResponseObservationSink;
 
-export const PROVIDER_SERVER_MAX_JSONL_LINE_BYTES = MAX_BUFFER;
 export const PROVIDER_SERVER_INITIALIZE_TIMEOUT_MS = 30_000;
+const PROVIDER_FAULT_LINE_EXCERPT_CHARS = 2_000;
 export const PROVIDER_CONTAINMENT_ACCEPTED = Symbol('provider-containment-accepted');
 export type ProviderContainmentAcceptance = typeof PROVIDER_CONTAINMENT_ACCEPTED;
-
-class ProviderServerLineTooLargeError extends Error {
-  readonly code = 'provider_server_line_too_large';
-  readonly maxLineBytes: number;
-  readonly observedBytes: number;
-
-  constructor(observedBytes: number, maxLineBytes = PROVIDER_SERVER_MAX_JSONL_LINE_BYTES) {
-    super(`Provider server JSONL line exceeded ${maxLineBytes} bytes (observed ${observedBytes}).`);
-    this.name = 'ProviderServerLineTooLargeError';
-    this.maxLineBytes = maxLineBytes;
-    this.observedBytes = observedBytes;
-    Object.setPrototypeOf(this, ProviderServerLineTooLargeError.prototype);
-  }
-}
 
 export type ProviderHostDiagnosticReference = Readonly<{
   generation: number;
@@ -204,8 +190,7 @@ type ProviderServerEntry = {
   pending: Map<number, ProviderServerPendingRequest>;
   nextRequestId: number;
   notificationHandlers: Set<(message: ProviderServerNotification) => void>;
-  stdoutBuffer: string;
-  stdoutBufferBytes: number;
+  stdoutLine: string;
   diagnostics: ProviderHostDiagnosticsState;
   diagnosticRef: ProviderHostDiagnosticReference;
   observeProviderResponse: ProviderResponseObservationSink;
@@ -876,8 +861,7 @@ async function spawnProviderServerProcess(
     pending: new Map(),
     nextRequestId: 1,
     notificationHandlers: new Set(),
-    stdoutBuffer: '',
-    stdoutBufferBytes: 0,
+    stdoutLine: '',
     diagnostics,
     diagnosticRef: createProviderHostDiagnosticReference(generation, diagnostics),
     observeProviderResponse,
@@ -1375,51 +1359,38 @@ function handleProviderServerStdout(entry: ProviderServerEntry, chunk: string | 
   let start = 0;
   while (start < text.length) {
     const newlineIndex = text.indexOf('\n', start);
-    if (newlineIndex === -1) {
-      appendProviderServerLineFragment(entry, text.slice(start), runtime);
-      return;
-    }
+    const lineEnd = newlineIndex === -1 ? text.length : newlineIndex;
+    if (!appendProviderServerLine(entry, text.slice(start, lineEnd), runtime) || newlineIndex === -1) return;
 
-    const fragmentEnd =
-      newlineIndex > start && text.charCodeAt(newlineIndex - 1) === 13 ? newlineIndex - 1 : newlineIndex;
-    if (!appendProviderServerLineFragment(entry, text.slice(start, fragmentEnd), runtime)) {
-      return;
-    }
-
-    const line = entry.stdoutBuffer;
-    entry.stdoutBuffer = '';
-    entry.stdoutBufferBytes = 0;
+    const line = entry.stdoutLine;
+    entry.stdoutLine = '';
     handleProviderServerLine(entry, line, runtime);
     if (entry.closed) return;
     start = newlineIndex + 1;
   }
 }
 
-function appendProviderServerLineFragment(entry: ProviderServerEntry, fragment: string, runtime: Runtime): boolean {
-  if (fragment.length === 0) {
+function appendProviderServerLine(entry: ProviderServerEntry, fragment: string, runtime: Runtime): boolean {
+  try {
+    entry.stdoutLine += fragment;
     return true;
-  }
-
-  const fragmentBytes = Buffer.byteLength(fragment, 'utf8');
-  const observedBytes = entry.stdoutBufferBytes + fragmentBytes;
-  if (observedBytes > PROVIDER_SERVER_MAX_JSONL_LINE_BYTES) {
-    const lineError = new ProviderServerLineTooLargeError(observedBytes);
-    const protocolError = createProviderHostFault(entry, 'emitted an oversized JSONL line', {
-      code: lineError.code,
-      maxLineBytes: lineError.maxLineBytes,
-      observedBytes: lineError.observedBytes,
-    });
-    backendLog.error(protocolError.message, lineError);
-    entry.stdoutBuffer = '';
-    entry.stdoutBufferBytes = 0;
-    detachProviderServer(entry, protocolError);
-    acceptProviderServerKill(entry.processSettlement, runtime);
+  } catch (error) {
+    // V8 refuses to grow a string past its length limit. That must fault this host, never the coordinator.
+    faultProviderServerOutput(entry, createProviderHostFault(entry, 'emitted a line too long to hold'), error, runtime);
     return false;
   }
+}
 
-  entry.stdoutBuffer += fragment;
-  entry.stdoutBufferBytes = observedBytes;
-  return true;
+function faultProviderServerOutput(
+  entry: ProviderServerEntry,
+  fault: ReturnType<typeof createProviderHostFault>,
+  cause: unknown,
+  runtime: Runtime,
+): void {
+  entry.stdoutLine = '';
+  backendLog.error(fault.message, cause);
+  detachProviderServer(entry, fault);
+  acceptProviderServerKill(entry.processSettlement, runtime);
 }
 
 function handleProviderServerLine(entry: ProviderServerEntry, line: string, runtime: Runtime): void {
@@ -1446,12 +1417,12 @@ function parseProviderServerLine(
     return JSON.parse(line) as ProviderServerMessage;
   } catch (error) {
     const parseError = createProviderHostFault(entry, 'emitted invalid JSONL', {
-      line,
+      // A V8 slice keeps its whole parent string alive, so the excerpt must be a copy.
+      line: Buffer.from(line.slice(0, PROVIDER_FAULT_LINE_EXCERPT_CHARS)).toString(),
+      lineLength: line.length,
       message: errorMessage(error),
     });
-    backendLog.error(parseError.message, error);
-    detachProviderServer(entry, parseError);
-    acceptProviderServerKill(entry.processSettlement, runtime);
+    faultProviderServerOutput(entry, parseError, error, runtime);
     return undefined;
   }
 }

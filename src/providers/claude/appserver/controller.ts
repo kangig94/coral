@@ -63,7 +63,6 @@ const BRACKETED_PASTE_ENABLED = '\x1b[?2004h';
 const TRANSCRIPT_POLL_MS = 100;
 const RESUME_TRANSCRIPT_WAIT_MS = 2_000;
 const MAX_TRANSCRIPT_READ_BYTES = MAX_BUFFER;
-const MAX_TRANSCRIPT_LINE_BYTES = MAX_BUFFER;
 const CLAUDE_USAGE_TOKEN_FIELDS = [
   'input_tokens',
   'cache_creation_input_tokens',
@@ -988,9 +987,7 @@ export class SingleSessionController {
 
       const fragmentEnd =
         newlineIndex > start && text.charCodeAt(newlineIndex - 1) === 13 ? newlineIndex - 1 : newlineIndex;
-      if (!this.appendTranscriptFragment(turn, text.slice(start, fragmentEnd))) {
-        return;
-      }
+      this.appendTranscriptFragment(turn, text.slice(start, fragmentEnd));
 
       const lineStartOffset = turn.transcriptLineStartOffset;
       const lineEndOffset = lineStartOffset + turn.transcriptRemainderBytes;
@@ -1009,32 +1006,9 @@ export class SingleSessionController {
     }
   }
 
-  private appendTranscriptFragment(turn: ActiveTurnState, fragment: string): boolean {
-    if (fragment.length === 0) {
-      return true;
-    }
-    const fragmentBytes = Buffer.byteLength(fragment, 'utf8');
-    const observedBytes = turn.transcriptRemainderBytes + fragmentBytes;
-    if (observedBytes > MAX_TRANSCRIPT_LINE_BYTES) {
-      this.failOversizedTranscriptLine(turn, observedBytes);
-      return false;
-    }
+  private appendTranscriptFragment(turn: ActiveTurnState, fragment: string): void {
     turn.transcriptRemainder += fragment;
-    turn.transcriptRemainderBytes = observedBytes;
-    return true;
-  }
-
-  private failOversizedTranscriptLine(turn: ActiveTurnState, observedBytes: number): void {
-    if (this.activeTurn !== turn) {
-      return;
-    }
-
-    turn.transcriptRemainder = '';
-    turn.transcriptRemainderBytes = 0;
-    this.failActiveTurn(
-      turn,
-      `Claude transcript JSONL line exceeded ${MAX_TRANSCRIPT_LINE_BYTES} bytes (observed ${observedBytes}).`,
-    );
+    turn.transcriptRemainderBytes += Buffer.byteLength(fragment, 'utf8');
   }
 
   private transitionTurnPhase(turn: ActiveTurnState, next: TurnPhase): void {
