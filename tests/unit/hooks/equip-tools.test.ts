@@ -13,6 +13,7 @@ import {
 } from '../../../clients/hooks/lib/equip-tools.mjs';
 
 const BIN = 'codebase-memory-mcp';
+const HOST_BIN = process.platform === 'win32' ? `${BIN}.exe` : BIN;
 let home: string;
 let pathDir: string;
 
@@ -68,7 +69,7 @@ describe('equipped tool detection', () => {
   it('finds the standard install when a reduced PATH omits it', () => {
     const standardDir = join(home, '.local', 'bin');
     mkdirSync(standardDir, { recursive: true });
-    writeFileSync(join(standardDir, BIN), 'binary', { mode: 0o755 });
+    writeFileSync(join(standardDir, HOST_BIN), 'binary', { mode: 0o755 });
     expect(resolveHookTools()).toEqual([expect.objectContaining({ id: 'codebase-memory' })]);
     expect(resolveProviderTools(createRealRuntime('prod'))).toEqual(resolveHookTools());
   });
@@ -92,6 +93,49 @@ describe('equipped tool detection', () => {
       expect(resolveProviderTools(runtime)).toEqual([]);
     },
   );
+
+  describe.runIf(process.platform === 'win32')('on Windows', () => {
+    const systemDrive = () => parse(home).root.slice(0, 2);
+
+    beforeEach(() => {
+      writeFileSync(join(pathDir, HOST_BIN), 'binary');
+    });
+
+    it.each([
+      ['upper', (path: string) => path.toUpperCase()],
+      ['lower', (path: string) => path.toLowerCase()],
+    ])('finds the .exe on a system drive that PATH writes in %s case', (_case, spell) => {
+      vi.stubEnv('SystemDrive', systemDrive());
+      vi.stubEnv('PATH', spell(systemDrive()) + pathDir.slice(2));
+      const runtime = createRealRuntime('prod');
+
+      expect(resolveHookTools(runtime.env, runtime.storage)).toEqual([
+        expect.objectContaining({ id: 'codebase-memory' }),
+      ]);
+      expect(resolveProviderTools(runtime)).toEqual(resolveHookTools(runtime.env, runtime.storage));
+    });
+
+    it('finds the copy of the Windows installer when PATH is older than the installation', () => {
+      const programs = join(home, 'Programs', BIN);
+      mkdirSync(programs, { recursive: true });
+      writeFileSync(join(programs, HOST_BIN), 'binary');
+      vi.stubEnv('SystemDrive', systemDrive());
+      vi.stubEnv('LOCALAPPDATA', home);
+      vi.stubEnv('PATH', join(home, 'elsewhere'));
+      const runtime = createRealRuntime('prod');
+
+      expect(resolveProviderTools(runtime)).toEqual([expect.objectContaining({ id: 'codebase-memory' })]);
+    });
+
+    it('does not probe a PATH entry on a drive that may be mapped to a server', () => {
+      vi.stubEnv('SystemDrive', systemDrive().toUpperCase() === 'Q:' ? 'R:' : 'Q:');
+      const runtime = createRealRuntime('prod');
+      const lstat = vi.spyOn(runtime.storage, 'lstatSync');
+
+      expect(resolveHookTools(runtime.env, runtime.storage)).toEqual([]);
+      expect(lstat).not.toHaveBeenCalled();
+    });
+  });
 
   describe.each([
     ['hook', (runtime: ReturnType<typeof createRealRuntime>) => resolveHookTools(runtime.env, runtime.storage)],

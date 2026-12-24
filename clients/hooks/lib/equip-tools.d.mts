@@ -23,7 +23,7 @@ interface ToolStorage {
 
 export const CODEBASE_MEMORY_TOOL: EquippedAgentTool;
 export const EQUIP_AGENT_TOOLS: readonly EquippedAgentTool[];
-export function standardToolPath(tool: EquippedAgentTool, home: string): string;
+export function standardToolPath(tool: EquippedAgentTool, env: ToolEnvironment): string;
 export function isExecutableFile(storage: ToolStorage, path: string): boolean;
 export function findEquippedTool(
   tool: EquippedAgentTool,

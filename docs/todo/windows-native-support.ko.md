@@ -448,7 +448,7 @@ Windows에서 디렉터리 동기화는 4단계와 같이 쓰기 권한이 있�
 
 [Bash 명령 재작성](../../clients/hooks/bash-rewrite.mjs)은 Git Bash에서 드라이브 문자의 콜론이 PATH를 나누지 않도록 MSYS 경로를 사용한다. 실제 Git Bash에서 `command -v coral-cli`가 활성 플러그인을 가리키고, 백그라운드 명령의 시작과 종료 코드 17이 Node 훅과 같은 디렉터리에 기록되는 것을 확인했다. 이 경로는 호스트에서 Bash 도구를 사용할 때만 적용된다.
 
-[Windows CI](../../.github/workflows/ci.yml)에 아래 검사를 추가했다. 로컬에서 19개 파일 중 473건이 통과했고 `flock`이 설치돼야 실행되는 기존 검사 1건은 건너뛰었다. `equip`의 Linux 마운트 모의 검사는 Windows 경로로도 동작한다. 실제 Windows 드라이브 판정과 실행 파일 설치 검증은 남아 있다.
+[Windows CI](../../.github/workflows/ci.yml)에 아래 검사를 추가했다. 로컬에서 19개 파일 중 473건이 통과했고 `flock`이 설치돼야 실행되는 기존 검사 1건은 건너뛰었다. `equip`의 Linux 마운트 모의 검사는 Windows 경로로도 동작한다. 실제 Windows의 `.exe` 탐색과 시스템 드라이브 판정도 같은 파일에서 검사한다. 실행 파일 설치 검증은 남아 있다.
 
 ```powershell
 npm exec -- vitest run --config vitest/default.ts tests/unit/hooks/ --maxWorkers=4
@@ -602,7 +602,7 @@ npm.cmd run test:store-reset:integration
 
 - 23~30단계에서 훅 실행, 세션 시작·종료, Git Bash 명령과 PowerShell 도구를 확인했다. 세 호스트에서 전체 플러그인 설치와 업데이트 후 실제 백엔드에 연결해 작업 대기와 재개를 검증한다.
 - Codex와 Copilot의 사용자 지정 셸에서 훅 입력과 승인 동작을 비교한다. Claude의 Bash 전용 `job-wait-mod` 동작도 PowerShell 환경에서 별도로 확인한다.
-- [equip 설치](../../src/expansion/install-only.ts#L15)와 [탐색](../../clients/hooks/lib/equip-tools.mjs#L47)은 Windows용 실행 파일·설치 방식과 로컬 디스크 판정이 필요하다. [현재 마운트 판정](../../clients/hooks/lib/path-executable.mjs#L31)은 Linux 이외에서 빈 목록이다. KB는 한글 검색, 가져오기, Git 동기화·충돌 복구, 사용자 지정 vault까지 검증한다. Kiwi WASM 초기화 성공만으로 KB 전체를 판정할 수 없다.
+- [equip 설치](../../src/expansion/install-only.ts#L15)는 Windows용 설치 방식이 필요하다. [탐색](../../clients/hooks/lib/equip-tools.mjs)은 Windows에서 `.exe`를 찾고 [시스템 드라이브](../../clients/hooks/lib/path-executable.mjs)의 PATH만 로컬로 본다. 다른 고정 드라이브에 설치한 도구는 찾지 않는다. KB는 한글 검색, 가져오기, Git 동기화·충돌 복구, 사용자 지정 vault까지 검증한다. Kiwi WASM 초기화 성공만으로 KB 전체를 판정할 수 없다.
 - [작업 경로](../../src/runtime/canonical-work-dir.ts#L8)와 프로필은 드라이브 변경, UNC, junction, 대소문자, 긴 경로, 한글·공백을 시험한다. 테스트의 /repo 리터럴 실패와 실제 제품 결함을 구별한다. [호스트 자원 압력 관측](../../src/infra/host-pressure.ts#L158)도 Windows에서는 현재 관측 불가이므로 부하 상황에서의 동시 실행 제어를 비교한다.
 
 ## 구현 순서와 완료 기준

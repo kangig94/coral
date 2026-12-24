@@ -27,7 +27,17 @@ const NETWORK_FILESYSTEMS = new Set([
   'sshfs',
 ]);
 
-export function readMountTable(platform, storage) {
+// Windows has no mount table to read, and probing a mapped drive can block on its server.
+// The drive Windows runs from is the only one known to be local without asking.
+function systemDriveMounts(env) {
+  const drive = env.get('SystemDrive') ?? '';
+  if (!/^[a-z]:$/i.test(drive)) return [];
+  return [drive.toUpperCase(), drive.toLowerCase()].map((letter) => [`${letter}\\`, 'local']);
+}
+
+export function readMountTable(env, storage) {
+  const platform = env.platform();
+  if (platform === 'win32') return systemDriveMounts(env);
   if (platform !== 'linux') return [];
   try {
     const mounts = new Map();

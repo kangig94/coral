@@ -170,14 +170,14 @@ export function createShellInstaller(tool: EquippedAgentTool, installCommand: st
   }
 
   return {
-    installTargetDir: (runtime) => dirname(standardToolPath(tool, runtime.env.homedir())),
+    installTargetDir: (runtime) => dirname(standardToolPath(tool, runtime.env)),
 
     inspect(runtime, name): LocalExpansionInstallState {
       assertInstallerIdentity(name);
       const binary = installedBinary(runtime);
       const legacy = legacyBinaryPath(runtime);
       const installLockPath = runtime.paths.coral.engine.installLockPath(name);
-      const standard = standardToolPath(tool, runtime.env.homedir());
+      const standard = standardToolPath(tool, runtime.env);
       return {
         targetDir: dirname(standard),
         addonPath: binary,
@@ -197,7 +197,7 @@ export function createShellInstaller(tool: EquippedAgentTool, installCommand: st
         const { runtime, name, version } = opts;
         const binary = installedBinary(runtime);
         const legacy = legacyBinaryPath(runtime);
-        const standard = standardToolPath(tool, runtime.env.homedir());
+        const standard = standardToolPath(tool, runtime.env);
         const targetDir = dirname(standard);
         const legacyBefore = inspectLegacyCopy(runtime, legacy, standard);
         if (legacyBefore.kind === 'aliases-standard') {

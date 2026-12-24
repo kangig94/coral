@@ -142,6 +142,19 @@ describe('createRealRuntime', () => {
     expect(result).toEqual({ wallClockMs: 1_699_999_940_000, sleepCount: 50 });
   });
 
+  it.runIf(process.platform === 'win32')('reads PATH from the `Path` that PowerShell passes on', () => {
+    const { PATH } = process.env;
+    delete process.env.PATH;
+    process.env.Path = PATH;
+    try {
+      expect(Object.keys(process.env)).not.toContain('PATH');
+      expect(createRealRuntime('prod').env.get('PATH')).toBe(PATH);
+    } finally {
+      delete process.env.Path;
+      process.env.PATH = PATH;
+    }
+  });
+
   it('reports directory traversability only where the host can observe it', () => {
     const { storage } = createRealRuntime('prod');
     const directory = createTempDir('coral-traversability-');

@@ -354,7 +354,7 @@ export function createRealRuntime(flavor: BuildFlavor, opts?: CreateRealRuntimeO
   };
 
   const env: EnvPort = {
-    get: (key) => capturedEnv.fullEnv[key],
+    get: createEnvReader(capturedEnv),
     homedir: () => osHomedir(),
     tmpdir: () => osTmpdir(),
     pid: () => capturedEnv.pid,
@@ -1121,6 +1121,13 @@ function createRealExecSync(
       status: result.status,
     };
   };
+}
+
+// Windows ignores the case of environment names, and PowerShell passes PATH on as `Path`.
+function createEnvReader({ fullEnv, platform }: CapturedEnvState): (key: string) => string | undefined {
+  if (platform !== 'win32') return (key) => fullEnv[key];
+  const byName = new Map(Object.entries(fullEnv).map(([key, value]) => [key.toUpperCase(), value]));
+  return (key) => byName.get(key.toUpperCase());
 }
 
 function captureEnvState(): CapturedEnvState {
