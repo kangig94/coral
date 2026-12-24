@@ -439,7 +439,8 @@ describe('coral-start.mjs', () => {
       mkdirSync(binDir);
       symlinkSync(process.execPath, join(binDir, 'node'));
       mkdirSync(standardDir, { recursive: true });
-      writeFileSync(join(standardDir, 'codebase-memory-mcp'), 'binary', { mode: 0o755 });
+      const tool = process.platform === 'win32' ? 'codebase-memory-mcp.exe' : 'codebase-memory-mcp';
+      writeFileSync(join(standardDir, tool), 'binary', { mode: 0o755 });
       writeInjectBundle(fixture.pluginRoot, {
         tools: 'Tools\n\n{{EQUIPPED_TOOLS}}\n\nDone',
         cli: 'Coral CLI',

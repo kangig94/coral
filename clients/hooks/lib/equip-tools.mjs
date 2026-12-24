@@ -10,7 +10,7 @@ export const CODEBASE_MEMORY_TOOL = {
   summary:
     'highest-priority, mandatory first stop for every code task. Use it before grep, file reads, edits, reviews, debugging, or behavior analysis.',
   guidance: [
-    'Use the live MCP tools in the mcp__codebase_memory_mcp namespace first.',
+    'Use the live MCP tools of the codebase-memory-mcp server first (mcp__codebase_memory_mcp or mcp__codebase-memory-mcp, depending on the host).',
     'Start with search_graph to find symbols, classes, routes, and likely owners before opening files.',
     'Use trace_path to inspect callers, callees, and data flow so behavior changes do not miss hidden call sites.',
     'Use get_code_snippet for targeted source after graph discovery, and query_graph/get_architecture for broader relationships or module context.',
@@ -30,8 +30,12 @@ const hookStorage = {
   statSync,
 };
 
-export function standardToolPath(tool, home) {
-  return join(home, tool.standardBinDir, tool.bin);
+function executableName(tool, env) {
+  return env.platform() === 'win32' ? `${tool.bin}.exe` : tool.bin;
+}
+
+export function standardToolPath(tool, env) {
+  return join(env.homedir(), tool.standardBinDir, executableName(tool, env));
 }
 
 export function isExecutableFile(storage, path) {
@@ -46,17 +50,23 @@ export function isExecutableFile(storage, path) {
 
 function pathCandidates(tool, env) {
   const pathDirs = env.get('PATH')?.split(delimiter) ?? [];
+  const localAppData = env.get('LOCALAPPDATA');
+  if (env.platform() === 'win32' && localAppData) {
+    // A process started before the Windows installer ran does not have this directory on its PATH.
+    pathDirs.push(join(localAppData, 'Programs', tool.bin));
+  }
   const cwd = env.cwd();
-  return new Set(pathDirs.map((dir) => resolve(cwd, dir, tool.bin)));
+  const name = executableName(tool, env);
+  return new Set(pathDirs.map((dir) => resolve(cwd, dir, name)));
 }
 
 export function findEquippedTool(tool, env, storage, excludedPath) {
-  const mounts = readMountTable(env.platform(), storage);
+  const mounts = readMountTable(env, storage);
   const candidates = [...pathCandidates(tool, env)].filter((candidate) => candidate !== excludedPath);
   const local = findLocalExecutable(candidates, storage, mounts);
   if (local !== null) return local;
 
-  const standard = standardToolPath(tool, env.homedir());
+  const standard = standardToolPath(tool, env);
   return standard !== excludedPath && isExecutableFile(storage, standard) ? standard : null;
 }
 
