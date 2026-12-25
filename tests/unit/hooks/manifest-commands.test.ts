@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanupFixtures, createFixture, liveWorkBackgroundDir, type BashRewriteOutput } from './_helpers.js';
 
@@ -20,9 +21,8 @@ describe.runIf(process.platform === 'win32')('PowerShell session lifecycle', () 
       const { root, projectRoot, tmpRoot } = fixture;
       const plugin = join(root, '한글 & active');
       const bridge = join(plugin, 'bridge');
-      const stopCommand = commands(host).find((line) => line.includes('/hooks/session-job-guard.mjs'));
-      const preCommand = commands(host).find((line) => line.includes('/hooks/bash-rewrite.mjs'));
-      if (!stopCommand || !preCommand) throw new Error('Missing session hooks.');
+      const stopHook = findHook(host, 'session-job-guard.mjs');
+      const preHook = findHook(host, 'bash-rewrite.mjs');
       mkdirSync(bridge, { recursive: true });
       cpSync(join(process.cwd(), 'clients', 'hooks'), join(plugin, 'hooks'), { recursive: true });
       writeFileSync(
@@ -43,8 +43,8 @@ describe.runIf(process.platform === 'win32')('PowerShell session lifecycle', () 
     }
   `,
       );
-      const run = (command: string, event?: object) => {
-        const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+      const run = (hook: HookCommand, event?: object) => {
+        const result = spawnSync(...hookProcess(hook, 'pwsh.exe'), {
           env: {
             ...process.env,
             CLAUDE_PROJECT_DIR: undefined,
@@ -68,7 +68,7 @@ describe.runIf(process.platform === 'win32')('PowerShell session lifecycle', () 
         expect(result.status, result.stderr).toBe(0);
         return result.stdout.trim();
       };
-      const stop = () => run(stopCommand, { hook_event_name: 'Stop' });
+      const stop = () => run(stopHook, { hook_event_name: 'Stop' });
       expect(JSON.parse(stop())).toMatchObject({
         decision: 'block',
         reason: expect.stringContaining('coral-cli jobs wait running'),
@@ -77,14 +77,14 @@ describe.runIf(process.platform === 'win32')('PowerShell session lifecycle', () 
       expect(stop()).toBe('');
       const command = 'coral-cli jobs wait running';
       const pre = JSON.parse(
-        run(preCommand, {
+        run(preHook, {
           hook_event_name: 'PreToolUse',
           tool_name: host === 'claude' ? 'PowerShell' : 'Bash',
           tool_input: host === 'copilot' ? { command, mode: 'sync', description: 'wait' } : { command },
         }),
       ) as BashRewriteOutput;
       expect(pre.hookSpecificOutput.permissionDecision).toBe('allow');
-      expect(run(pre.hookSpecificOutput.updatedInput.command)).toBe('done');
+      expect(run({ command: pre.hookSpecificOutput.updatedInput.command })).toBe('done');
       expect(stop()).toBe('');
       const guard = join(liveWorkBackgroundDir(fixture, 'session-1'), '..', 'job-guard.json');
       expect(JSON.parse(readFileSync(guard, 'utf8'))).toEqual({ waitedAt: expect.any(Number) });
@@ -93,25 +93,81 @@ describe.runIf(process.platform === 'win32')('PowerShell session lifecycle', () 
   );
 });
 
-function commands(host: string): string[] {
+type HookCommand = { command: string; args?: string[]; timeout?: number; timeoutSec?: number };
+
+/** A hook with `args` is spawned directly; one without runs through the host's shell. */
+function hookProcess(hook: HookCommand, shell: string): [string, string[]] {
+  if (hook.args) return [hook.command, hook.args];
+  return [shell, shell === 'bash' ? ['-c', hook.command] : ['-NoProfile', '-NonInteractive', '-Command', hook.command]];
+}
+
+function commandLine({ command, args }: HookCommand): string {
+  if (!args) return command;
+  const [flag, launcher, ...rest] = args;
+  return `${command} ${flag} "${launcher}" ${rest.join(' ')}`;
+}
+
+function findHook(host: string, script: string): HookCommand {
+  const hook = commands(host).find((entry) => commandLine(entry).includes('/hooks/' + script));
+  if (!hook) throw new Error('Missing hook: ' + script);
+  return hook;
+}
+
+function commands(host: string): HookCommand[] {
   const manifest = JSON.parse(readFileSync(join(process.cwd(), 'clients', 'hooks', host + '.json'), 'utf8')) as {
-    hooks: Record<string, { hooks: { command: string }[] }[]>;
+    hooks: Record<string, { hooks: HookCommand[] }[]>;
   };
   return Object.values(manifest.hooks)
     .flat()
-    .flatMap((group) => group.hooks.map((hook) => hook.command));
+    .flatMap((group) => group.hooks);
 }
 
 const shells = process.platform === 'win32' ? ['pwsh.exe', 'powershell.exe'] : ['bash'];
 
+it('starts hooks without a shell only on Claude, except the one that spawns the backend', () => {
+  const viaShell = commands('claude').filter((hook) => !hook.args);
+  expect(viaShell).toEqual([findHook('claude', 'session-start.mjs')]);
+  for (const host of ['codex', 'copilot']) expect(commands(host).filter((hook) => hook.args)).toEqual([]);
+});
+
+it.each(hosts)('leaves every %s hook room for a slow process start', (host) => {
+  const tight = commands(host).filter((hook) => (hook.timeout ?? hook.timeoutSec ?? 0) < 15);
+  expect(tight.map(commandLine)).toEqual([]);
+});
+
+it.runIf(process.platform === 'win32').each(['default install', 'CLAUDE_CODE_GIT_BASH_PATH'])(
+  'names the project when git is missing from the Windows PATH, using the %s',
+  (source) => {
+    const { projectRoot } = createFixture();
+    const git = (...args: string[]) =>
+      spawnSync('git', args, { cwd: projectRoot, encoding: 'utf8', windowsHide: true });
+    expect(git('init').status).toBe(0);
+    expect(git('remote', 'add', 'origin', 'https://github.com/owner/repo.git').status).toBe(0);
+    // <install>/mingw64/libexec/git-core
+    const install = dirname(dirname(dirname(git('--exec-path').stdout.trim())));
+    const location =
+      source === 'default install'
+        ? { ProgramFiles: dirname(install) }
+        : { CLAUDE_CODE_GIT_BASH_PATH: join(install, 'bin', 'bash.exe') };
+    const lib = pathToFileURL(join(process.cwd(), 'clients', 'hooks', 'lib', 'hook-utils.mjs')).href;
+    const script = `import { resolveProjectSource } from '${lib}'; console.log(resolveProjectSource(process.cwd()));`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: projectRoot,
+      env: { SystemRoot: process.env.SystemRoot, PATH: join(process.env.SystemRoot ?? '', 'System32'), ...location },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    expect(result.stdout.trim(), result.stderr).toBe('owner/repo');
+  },
+  20_000,
+);
+
 describe.each(hosts)('%s hook commands', (host, variable) => {
-  const all = commands(host);
-  const command = all.find((line) => line.includes('/hooks/bash-rewrite.mjs'));
-  if (!command) throw new Error('Missing command rewrite hook.');
+  const hook = findHook(host, 'bash-rewrite.mjs');
 
   it('uses one launcher for every registered script and preserves its arguments', () => {
     const launchers = new Set();
-    for (const line of all) {
+    for (const line of commands(host).map(commandLine)) {
       const match = /^(node -e "[^"]+") [.]\/hooks\/([a-z-]+[.]mjs)(.*)$/u.exec(line);
       if (!match) throw new Error('Unexpected hook command: ' + line);
       const [, launcher, script, args] = match;
@@ -122,16 +178,15 @@ describe.each(hosts)('%s hook commands', (host, variable) => {
     expect(launchers.size).toBe(1);
   });
 
-  it.each(shells)(
+  it.each(hook.args ? ['no shell'] : shells)(
     'loads the active plugin and ignores a removed installation in %s',
     (shell) => {
       const { root, projectRoot } = createFixture();
       const plugin = join(root, "한글 & $var 'plugin' #1");
       const file = join(plugin, 'hooks', 'bash-rewrite.mjs');
       const env = { ...process.env, CLAUDE_PLUGIN_ROOT: projectRoot, [variable]: plugin };
-      const args = shell === 'bash' ? ['-c', command] : ['-NoProfile', '-NonInteractive', '-Command', command];
       const run = () => {
-        const result = spawnSync(shell, args, {
+        const result = spawnSync(...hookProcess(hook, shell), {
           cwd: projectRoot,
           env,
           encoding: 'utf8',

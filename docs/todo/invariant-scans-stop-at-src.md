@@ -12,7 +12,7 @@ matching nothing even while its scan still runs.
 `tests/invariants/sync-subprocess-timeout.test.ts` was extended to `clients/hooks/**/*.mjs` on 2026-08-18.
 It found four hook files with synchronous subprocess calls — `hook-utils.mjs`, `live-work-registry.mjs`,
 `project-ignore.mjs`, `session-start.mjs` — all already bounded. No violations, and the lane with the hardest
-deadline (a 5s hook budget, no event loop to interrupt a blocking child) is now scanned.
+deadline (a hard hook timeout, no event loop to interrupt a blocking child) is now scanned.
 
 `tests/invariants/flavor-path-separation.test.ts` still sets its root to `src/` only. That is the scan whose
 blind spot let `coralProjectDir` hard-code `projects` for both build flavors — the hook lane read the prod

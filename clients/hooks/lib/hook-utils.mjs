@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export function exitIfChildProcess() {
@@ -221,8 +221,7 @@ export const UNANSWERED_REPROBE_INTERVAL_MS = 60_000;
  * That hold's value is scoped to a single hook invocation, not to a session: `_projectSourceUnanswered` is a
  * plain module-level Map, and every hook event is a fresh `node` process with its own empty one — nothing here
  * persists, or needs to, across separate hook calls. The interval only has to outlast one hook's own timeout
- * budget to do this — which it does by a wide margin (60s against a process that lives a few seconds at most),
- * not the other way around.
+ * budget to do this.
  */
 export function resolveProjectSource(projectDir) {
   const cached = _projectSourceCache.get(projectDir);
@@ -254,6 +253,7 @@ function computeProjectSource(projectDir, local) {
   try {
     remote = execFileSync('git', ['remote', 'get-url', 'origin'], {
       cwd: projectDir,
+      env: gitEnv(),
       windowsHide: true,
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -264,6 +264,15 @@ function computeProjectSource(projectDir, local) {
   }
 
   return { answered: true, source: parseRemoteSource(remote) ?? local };
+}
+
+// Git for Windows can be installed for use from Git Bash only, which leaves `git` off the Windows PATH. A hook
+// that Claude Code starts without a shell has only that PATH.
+function gitEnv() {
+  if (process.platform !== 'win32') return process.env;
+  const { CLAUDE_CODE_GIT_BASH_PATH: bash, PATH, ProgramFiles } = process.env;
+  const installs = [bash && dirname(dirname(bash)), ProgramFiles && join(ProgramFiles, 'Git')].filter(Boolean);
+  return { ...process.env, PATH: [PATH, ...installs.map((root) => join(root, 'cmd'))].filter(Boolean).join(delimiter) };
 }
 
 function parseRemoteUrlPath(remote) {

@@ -99,11 +99,13 @@ describe('bash-rewrite.mjs', () => {
   it('registers the allow requirement only for the Codex Bash hook', () => {
     for (const host of ['claude', 'codex']) {
       const config = JSON.parse(readFileSync(join(process.cwd(), 'clients', 'hooks', `${host}.json`), 'utf8')) as {
-        hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
+        hooks: { PreToolUse: { matcher: string; hooks: { command: string; args?: string[] }[] }[] };
       };
       const command = config.hooks.PreToolUse.find(
         (entry) => entry.matcher === (host === 'claude' ? 'Bash|PowerShell' : 'Bash'),
-      )?.hooks.find((hook) => hook.command.includes('/hooks/bash-rewrite.mjs'))?.command;
+      )
+        ?.hooks.map((hook) => [hook.command, ...(hook.args ?? [])].join(' '))
+        .find((line) => line.includes('/hooks/bash-rewrite.mjs'));
       expect(command).toBeDefined();
       expect(command?.includes('--codex-requires-allow')).toBe(host === 'codex');
     }

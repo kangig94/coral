@@ -7,17 +7,17 @@
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/session-start.mjs",
-            "timeoutSec": 10
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/coral-start.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-start.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           }
         ]
       }
@@ -29,7 +29,7 @@
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-lookup-reminder.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           }
         ]
       }
@@ -41,7 +41,7 @@
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-lookup-reminder.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           }
         ]
       }
@@ -52,22 +52,22 @@
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-promote-gate.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/ralph-loop.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-memo-reminder.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/coral-skill-vars.mjs",
-            "timeoutSec": 3
+            "timeoutSec": 15
           }
         ]
       }
@@ -79,17 +79,17 @@
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-promote-gate.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/ralph-loop.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/coral-skill-vars.mjs",
-            "timeoutSec": 3
+            "timeoutSec": 15
           }
         ]
       },
@@ -99,7 +99,7 @@
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/bash-rewrite.mjs",
-            "timeoutSec": 3
+            "timeoutSec": 15
           }
         ]
       }
@@ -110,17 +110,17 @@
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/ralph-loop.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-promote-gate.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           },
           {
             "type": "command",
             "command": "node -e \"const r=process.env.COPILOT_PLUGIN_ROOT||process.env.CLAUDE_PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/session-job-guard.mjs",
-            "timeoutSec": 5
+            "timeoutSec": 15
           }
         ]
       }

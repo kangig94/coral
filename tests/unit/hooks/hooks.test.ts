@@ -92,20 +92,25 @@ describe.runIf(process.platform === 'win32')('Windows project-ignore ownership',
 
 describe('Coral start hook registration', () => {
   it.each([
-    { host: 'claude', event: 'SessionStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 5 },
-    { host: 'claude', event: 'SubagentStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT', timeout: 3 },
-    { host: 'codex', event: 'SessionStart', matcher: '*', rootVar: 'PLUGIN_ROOT', timeout: 5 },
-    { host: 'copilot', event: 'SessionStart', matcher: undefined, rootVar: 'COPILOT_PLUGIN_ROOT', timeout: 5 },
-  ])('registers coral-start.mjs on $host $event', ({ host, event, matcher, rootVar, timeout }) => {
+    { host: 'claude', event: 'SessionStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT' },
+    { host: 'claude', event: 'SubagentStart', matcher: '*', rootVar: 'CLAUDE_PLUGIN_ROOT' },
+    { host: 'codex', event: 'SessionStart', matcher: '*', rootVar: 'PLUGIN_ROOT' },
+    { host: 'copilot', event: 'SessionStart', matcher: undefined, rootVar: 'COPILOT_PLUGIN_ROOT' },
+  ])('registers coral-start.mjs on $host $event', ({ host, event, matcher, rootVar }) => {
     const manifest = JSON.parse(
       readFileSync(new URL(`../../../clients/hooks/${host}.json`, import.meta.url), 'utf8'),
     ) as { hooks: Record<string, { matcher?: string; hooks: unknown[] }[]> };
     const group = manifest.hooks[event]?.find((entry) => entry.matcher === matcher);
     const commands = group?.hooks ?? [];
+    const rootLookup = `process[.]env[.]${rootVar}\\b`;
+    const launch =
+      host === 'claude'
+        ? { command: 'node', args: ['-e', expect.stringMatching(new RegExp(rootLookup)), './hooks/coral-start.mjs'] }
+        : { command: expect.stringMatching(new RegExp(`${rootLookup}.* [.]/hooks/coral-start[.]mjs$`)) };
     expect(commands).toContainEqual({
       type: 'command',
-      command: expect.stringMatching(new RegExp(`process[.]env[.]${rootVar}\\b.* [.]/hooks/coral-start[.]mjs$`)),
-      [host === 'copilot' ? 'timeoutSec' : 'timeout']: timeout,
+      ...launch,
+      [host === 'copilot' ? 'timeoutSec' : 'timeout']: 15,
     });
   });
 });

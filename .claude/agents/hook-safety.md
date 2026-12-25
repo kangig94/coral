@@ -26,7 +26,7 @@ disallowedTools: Write, Edit
     - Hook script uses `#!/usr/bin/env node` shebang and `.mjs` extension
     - All hook logic wrapped in `try { ... } catch { process.exit(0); }` (fail-open)
     - No network calls, blocking I/O, or shell spawns in hook scripts
-    - Hook JSON timeout values (`clients/hooks/claude.json`, `clients/hooks/codex.json`) are reasonable (3-5 seconds)
+    - Hook JSON timeout values (`clients/hooks/*.json`) are 15 seconds, which leaves room for slow process startup on a loaded Windows machine
     - Matcher patterns handle both bare and namespaced agent names
     - Script calls `process.exit(0)` on no-op (condition does not match)
     - `hookSpecificOutput` JSON is written to stdout; diagnostics go to stderr
@@ -34,7 +34,7 @@ disallowedTools: Write, Edit
     - `readStdin()` helper used for async stdin reading
   </Success_Criteria>
   <Constraints>
-    HOOKS MUST COMPLETE IN UNDER 5 SECONDS AND ALWAYS FAIL OPEN
+    HOOKS MUST STAY FAST AND ALWAYS FAIL OPEN: the 15-second timeout is headroom for process startup, not a budget for script work
 
     | DO | DON'T |
     |----|-------|
@@ -112,7 +112,7 @@ disallowedTools: Write, Edit
        ```json
        {
          "matcher": "dc-*",
-         "hooks": [{ "type": "command", "command": "...", "timeout": 5 }]
+         "hooks": [{ "type": "command", "command": "...", "timeout": 15 }]
        }
        ```
        Matches: "dc-architect", "dc-critic"
@@ -209,7 +209,7 @@ disallowedTools: Write, Edit
   </Output_Format>
   <Failure_Modes_To_Avoid>
     - No fail-open wrapper: Unhandled exception crashes hook with exit 1, blocking the agent. Instead: wrap all logic in `try { ... } catch { process.exit(0); }`.
-    - Silent timeout: Long-running operations (network, exec) hit the 5s limit with no error. Instead: keep hooks to pure local file parsing.
+    - Silent timeout: Long-running operations (network, exec) hit the hook timeout with no error. Instead: keep hooks to pure local file parsing.
     - Wrong exit on no-op: Exiting 1 when condition doesn't match, causing Claude Code to treat as error. Instead: always `process.exit(0)` on no-op.
     - stdout pollution: Using `console.log` for debugging output that corrupts the JSON hook response. Instead: `process.stderr.write` for diagnostics, `console.log` only for valid JSON hookSpecificOutput.
     - Non-idempotent side effects: Writing config without checking current value. Instead: always check before writing.
