@@ -45,7 +45,7 @@ const BG_CLEANUP_TTL_MS = 60 * 60_000; // prune terminal/dead bg entries older t
 // stalled Claude Code turn.
 const LOCK_PROBE_TIMEOUT_MS = 1_000;
 // The per-probe bound does not bound the sweep: this loop visits every locked task, so N wedged tasks cost
-// N × LOCK_PROBE_TIMEOUT_MS against the Stop hook's own 5s budget. Once this much has been spent, the rest are
+// N × LOCK_PROBE_TIMEOUT_MS against the hook's own timeout. Once this much has been spent, the rest are
 // left unprobed — and therefore left alone, since not knowing is not grounds for pruning. The deadline check
 // below reserves one `LOCK_PROBE_TIMEOUT_MS` of headroom before this line, so a probe that starts just under
 // the deadline still finishes inside it: the loop's own wall time stays within this budget rather than this

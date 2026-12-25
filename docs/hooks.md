@@ -22,6 +22,8 @@ Hook registration is split per client, each `plugin.json` pointing at its own fi
 
 All hook scripts are Node.js ESM files that read JSON from stdin, write JSON to stdout, and fail open. `claude.json` also names one module under `modules`, which Claude Code loads into the session instead of running as a command: see [Job-wait mod](#job-wait-mod).
 
+**Launch and timeout.** On Windows, starting a process under heavy load can take several seconds even when the script itself needs milliseconds, so every hook has a 15-second timeout. It is headroom for process startup, not a budget for script work. `claude.json` also uses the `args` form, which starts Node directly instead of through a shell (Git Bash on Windows when it is installed). That form needs Claude Code 2.1.139 or later; older builds have not been tested. `session-start.mjs` is the exception: it spawns the backend, whose environment Codex jobs inherit, and Git Bash puts tools such as `grep` and `sed` on that `PATH`. Hooks started without a shell also look for `git` in the Git for Windows installation, because it may be missing from the Windows `PATH`.
+
 ## Copilot CLI contract deltas
 
 Copilot reuses Claude Code's hook vocabulary, but six details differ. All were verified against Copilot CLI 1.0.78.

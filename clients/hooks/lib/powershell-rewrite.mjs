@@ -75,7 +75,7 @@ function inspectScript(command) {
     input: Buffer.from(command).toString('base64'),
     encoding: 'utf8',
     windowsHide: true,
-    timeout: 1500,
+    timeout: 5_000,
   });
   return result.status === 0 ? result.stdout : null;
 }
