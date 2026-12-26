@@ -9,10 +9,9 @@ Tradeoff: These guidelines bias toward caution over speed. For trivial tasks, us
 
 Don't assume. Don't hide confusion. Surface tradeoffs.
 
-- State your assumptions explicitly. If uncertain, ask.
-- If multiple interpretations exist, present them - don't pick silently.
+- State your assumptions explicitly.
+- If the request can be read in ways that lead to different results, ask which one is meant. When nobody can answer during the run, take the most sensible reading, finish the task, and say what you chose.
 - If a simpler approach exists, say so. Push back when warranted.
-- If something is unclear, stop. Name what's confusing. Ask.
 
 ## 2. Clarity First
 

@@ -23,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { claudeConfigDir, exitIfChildProcess, exitIfWrongFlavor, hostKind, readStdin, readUserMessage, sweepStale, writeHookOutput } from './lib/hook-utils.mjs';
+import { exitIfChildProcess, exitIfWrongFlavor, hostKind, readStdin, readUserMessage, sweepStale, writeHookOutput } from './lib/hook-utils.mjs';
 import { projectDirFromInput, projectTmpDir } from './lib/plugin-paths.mjs';
 import { RALPH_FIELD_RE, RALPH_MESSAGE_RE } from './lib/coral-skills.mjs';
 import { hasLiveWork } from './lib/live-work-registry.mjs';
@@ -138,7 +138,7 @@ try {
 
   writeHookOutput({
     decision: 'block',
-    reason: buildBlockReason(state, sessionId),
+    reason: buildBlockReason(state),
     systemMessage: `🔄 Ralph iteration ${nextState.iteration}`,
   });
 } catch {
@@ -204,37 +204,11 @@ function buildAdditionalContext(statePath) {
   return `Ralph loop state file: ${statePath}. Read it, then fill it in per SKILL.md step 1 — write the prompt field, and optionally maxIterations and completionPromise. This file drives loop continuation in every mode: leave it in place, and do not delete it.`;
 }
 
-function buildBlockReason(state, sessionId) {
-  const ctxNote = buildCtxNote(sessionId);
+function buildBlockReason(state) {
   return `${state.prompt}\n\n`
     + `If already complete, output <promise>${state.completionPromise}</promise> immediately.\n\n`
     + `If the loop must end without completion (unrecoverable error, blocking question for the user, requirements fundamentally unclear), write the reason in your reply body and output <abort>${ABORT_SENTINEL}</abort> on a separate line to terminate.\n\n`
-    + `Otherwise, continue from where you left off.${ctxNote}`;
-}
-
-function buildCtxNote(sessionId) {
-  const ctxPct = readCtxPct(sessionId);
-  if (ctxPct == null) {
-    return '\n\nDo NOT stop due to context concerns — auto-compact handles context management automatically.';
-  }
-  const compactPct = parseInt(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, 10) || 95;
-  if (ctxPct >= compactPct - 10) {
-    return `\n\nContext usage is at ${ctxPct}%. Continue working — auto-compact will trigger automatically.`;
-  }
-  return `\n\nContext usage is currently ${ctxPct}%. Do NOT stop due to context concerns.`;
-}
-
-function readCtxPct(sessionId) {
-  try {
-    const sessionsPath = join(claudeConfigDir(), 'hud', '.coral-sessions.json');
-    const all = JSON.parse(readFileSync(sessionsPath, 'utf8'));
-    const entry = all[sessionId];
-    if (!entry || entry.ctx == null) return null;
-    if (Date.now() - (entry.ts || 0) > 5 * 60 * 1000) return null;
-    return entry.ctx;
-  } catch {
-    return null;
-  }
+    + 'Otherwise, continue from where you left off. Auto-compact manages the context, so its size is no reason to stop.';
 }
 
 // === Assistant-text extraction (transcript + tag parsing) ===

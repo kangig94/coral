@@ -12,7 +12,6 @@ export const CORAL_START_HOOK = join(process.cwd(), 'clients', 'hooks', 'coral-s
 export const KB_START_HOOK = join(process.cwd(), 'clients', 'hooks', 'kb-start.mjs');
 export const SUBAGENT_START_HOOK = join(process.cwd(), 'clients', 'hooks', 'subagent-start.mjs');
 export const SUBAGENT_TRACK_HOOK = join(process.cwd(), 'clients', 'hooks', 'subagent-track.mjs');
-export const KB_MEMO_REMINDER_HOOK = join(process.cwd(), 'clients', 'hooks', 'kb-memo-reminder.mjs');
 export const KB_PROMOTE_GATE_HOOK = join(process.cwd(), 'clients', 'hooks', 'kb-promote-gate.mjs');
 export const KB_LOOKUP_REMINDER_HOOK = join(process.cwd(), 'clients', 'hooks', 'kb-lookup-reminder.mjs');
 export const BASH_REWRITE_HOOK = join(process.cwd(), 'clients', 'hooks', 'bash-rewrite.mjs');

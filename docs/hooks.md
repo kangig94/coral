@@ -12,7 +12,7 @@ Hook registration is split per client, each `plugin.json` pointing at its own fi
 | `SessionStart` (`compact`) | `kb-promote-gate.mjs`, `post-compact.mjs`                                               | Restore KB/promotion guidance and recover active jobs after compaction           |
 | `SubagentStart`            | `subagent-start.mjs`, `coral-start.mjs`, `kb-start.mjs`                                | Inject subagent guidelines, Coral tooling and KB                                 |
 | `PreCompact`               | `pre-compact.mjs`                                                                       | Snapshot active jobs before compaction                                           |
-| `UserPromptSubmit`         | `kb-promote-gate.mjs`, `ralph-loop.mjs`, `kb-memo-reminder.mjs`, `coral-skill-vars.mjs` | KB flags, Ralph loop state, memo reminders, skill vars                           |
+| `UserPromptSubmit`         | `kb-promote-gate.mjs`, `ralph-loop.mjs`, `coral-skill-vars.mjs`                          | KB flags, Ralph loop state, skill vars                                           |
 | `PreToolUse` (`Skill`)     | `kb-promote-gate.mjs`, `ralph-loop.mjs`, `coral-skill-vars.mjs`                         | Same state setup for skill-initiated flows                                       |
 | `PreToolUse` (`Bash`)      | `bash-rewrite.mjs`                                                                      | Put `coral-cli` on PATH, default session owner, track background work        |
 | `PreToolUse` (`Monitor`)   | `monitor-track.mjs`                                                                     | Wrap the Monitor command for lifecycle tracking (skips ws + persistent monitors) |
@@ -63,7 +63,7 @@ The `clients/inject/` directory separates behavioral guidelines, tools, and audi
 | Fragment             | Role                                                                 |
 | -------------------- | -------------------------------------------------------------------- |
 | `core.md`            | Shared behavioral guidelines                                         |
-| `review.md`          | How the main session judges review findings                          |
+| `review.md`          | How the session that acts on a review judges its findings            |
 | `tools.md`           | Path aliases and the live equipped-tools placeholder                 |
 | `cli.md`             | The CLI, sandbox guidance, session job wait rule, and running-turn send guidance |
 | `orchestrator.md`    | How the top-level session launches project and Coral agents          |
@@ -99,7 +99,7 @@ Path aliases in `tools.md` teach agents to open `CORAL_METHODS/HOW-*.md` and `CO
 | Fragment             | SessionStart (`asOwner: true`) | SubagentStart (`asOwner: false`) | Provider child | KB disabled |
 | -------------------- | ------------------------------ | -------------------------------- | -------------- | ----------- |
 | `core.md`            | included                       | included                         | included       | included    |
-| `review.md`          | included                       | omitted                          | omitted        | included    |
+| `review.md`          | included                       | omitted                          | included       | included    |
 | `tools.md`           | included                       | included                         | included       | included    |
 | `cli.md`             | included                       | included                         | omitted        | included    |
 | `orchestrator.md`    | included                       | omitted                          | omitted        | included    |
