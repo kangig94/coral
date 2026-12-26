@@ -1,1 +1,1 @@
-{"version":"v1","buildSetId":"d4ca3a4e-dbda-4a3e-ae82-9bf2fff13cd5","bundleHash":"f752d98802b6d36a","protocols":["prepare","commit"],"accepts":[{"owner":"durable-cli","generation":1},{"owner":"provider-operations","generation":2},{"owner":"provider-proxy-sets","generation":1}]}
+{"version":"v1","buildSetId":"c5b43e7c-629c-403a-ad14-ec2cb11e91f3","bundleHash":"27c64eb5f9f8669e","protocols":["prepare","commit"],"accepts":[{"owner":"durable-cli","generation":1},{"owner":"provider-operations","generation":2},{"owner":"provider-proxy-sets","generation":1}]}
