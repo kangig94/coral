@@ -458,11 +458,11 @@ export class SupervisorLaunchMemory {
     this.#authority = true;
   }
 
-  reconcileAdmissions(): void {
-    if (this.#authority) this.#reconcileAdmissions();
+  reconcileAdmissions(): 'identity-unknown' | 'reconciled' | 'no-authority' {
+    return this.#authority ? this.#reconcileAdmissions() : 'no-authority';
   }
 
-  #reconcileAdmissions(): void {
+  #reconcileAdmissions(): 'identity-unknown' | 'reconciled' {
     const preparationFailures = removeAbandonedLaunchPreparations(this.#runDir);
     const intent = readUpgradeIntent(this.#runDir);
     const recovered = new SupervisorLaunchMemory(this.#runDir, this.#state.owner.process, this.#state.owner.buildSetId);
@@ -472,11 +472,20 @@ export class SupervisorLaunchMemory {
       path,
       disposition: 'cleanup-pending',
     }));
-    this.#reconcileReservationLiveness(holds);
-    this.#holdUnprovenAdmissions(intent, holds);
+    if (intent.kind !== 'readable' && intent.kind !== 'absent') {
+      this.#recovering();
+      holds.push({ path: join(this.#runDir, 'upgrade.v1.json'), disposition: 'unknown' });
+    }
+    const identityUnknown = this.#reconcileReservationLiveness(holds);
+    const waitForIdentity = process.platform === 'win32' && identityUnknown;
     this.#settleAdmissionSubjects(holds);
-    this.#status((status) => ({ ...status, admissionHolds: holds }));
-    this.#normalizeOwner();
+    this.#status((status) => ({
+      ...status,
+      admissionHolds: holds,
+      hold: waitForIdentity && status.hold?.kind === 'no-eligible-build' ? undefined : status.hold,
+    }));
+    if (!waitForIdentity) this.#normalizeOwner();
+    return identityUnknown ? 'identity-unknown' : 'reconciled';
   }
 
   #mergeAdmissionSubjects(observed: readonly LaunchSubject[]): void {
@@ -594,43 +603,40 @@ export class SupervisorLaunchMemory {
     }
   }
 
-  #reconcileReservationLiveness(holds: NonNullable<LaunchStatus['admissionHolds']>): void {
+  #reconcileReservationLiveness(holds: NonNullable<LaunchStatus['admissionHolds']>): boolean {
+    let identityUnknown = false;
     for (const slot of this.children()) {
-      if (slot.phase === 'exited' || (slot.child === undefined && slot.unidentifiedPid === undefined)) continue;
+      const pid = slot.child?.pid ?? slot.unidentifiedPid;
+      if (slot.phase === 'exited' || pid === undefined) continue;
       const disposition = reservationDisposition(slot);
       if (disposition === 'absent') {
         if (slot.child !== undefined) this.exited(slot, slot.child);
         else this.#set(slot, { ...slot, phase: 'exited' });
-      } else if (disposition === 'unknown') {
+        continue;
+      }
+      const unproven = slot.recoveryHold !== undefined || (slot.parent === undefined && slot.admittedAt === undefined);
+      if (disposition === 'matching' && !unproven) continue;
+      const subject = this.#subjects.find((entry) =>
+        [entry.admission, entry.conflictingAdmission].some(
+          (admission) => admission?.launchId === slot.id && admission.child.pid === pid,
+        ),
+      );
+      const path =
+        subject?.path ??
+        join(this.#runDir, /^(incumbent|attempt):/u.test(slot.id) ? 'upgrade.v1.json' : 'coordinator.json');
+      let hold = holds.find((entry) => entry.path === path);
+      if (hold === undefined) {
+        hold = { path, disposition: 'unknown' };
+        holds.push(hold);
+      }
+      if (disposition === 'unknown') {
+        identityUnknown = true;
         this.#recovering();
-        const subject = this.#subjects.find((entry) => entry.admission?.launchId === slot.id);
-        const path =
-          subject?.path ??
-          join(this.#runDir, slot.id.startsWith('discovery:') ? 'coordinator.json' : 'upgrade.v1.json');
-        if (!holds.some((hold) => hold.path === path)) holds.push({ path, disposition: 'unknown' });
+        hold.pids ??= [];
+        if (!hold.pids.includes(pid)) hold.pids.push(pid);
       }
     }
-  }
-
-  #holdUnprovenAdmissions(
-    intent: ReturnType<typeof readUpgradeIntent>,
-    holds: NonNullable<LaunchStatus['admissionHolds']>,
-  ): void {
-    if (intent.kind !== 'readable' && intent.kind !== 'absent') {
-      this.#recovering();
-      holds.push({ path: join(this.#runDir, 'upgrade.v1.json'), disposition: 'unknown' });
-    }
-    if (
-      this.children().some(
-        (slot) =>
-          slot.phase !== 'exited' &&
-          (slot.recoveryHold !== undefined ||
-            (slot.parent === undefined &&
-              slot.admittedAt === undefined &&
-              (slot.child !== undefined || slot.unidentifiedPid !== undefined))),
-      )
-    )
-      holds.push({ path: join(this.#runDir, 'upgrade.v1.json'), disposition: 'unknown' });
+    return identityUnknown;
   }
 
   #settleAdmissionSubjects(holds: NonNullable<LaunchStatus['admissionHolds']>): void {
@@ -655,10 +661,9 @@ export class SupervisorLaunchMemory {
         }
       } else if (disposition === 'unknown' || disposition === 'acquisition-window') {
         this.#recovering();
-        const index = holds.findIndex((hold) => hold.path === subject.path);
-        const hold = { path: subject.path, disposition };
-        if (index < 0) holds.push(hold);
-        else holds[index] = hold;
+        const existing = holds.find((hold) => hold.path === subject.path);
+        if (existing === undefined) holds.push({ path: subject.path, disposition });
+        else existing.disposition = disposition;
       }
     }
   }

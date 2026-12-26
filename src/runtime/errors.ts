@@ -785,8 +785,11 @@ const DOCUMENTED_CORAL_SETUP_ERRORS = {
     observation: 'not_observed',
   },
   coordinator_recovering: {
-    userMessage: (context) =>
-      `Coral coordinator is recovering (monitoring: ${stringContextValue(context, 'monitoring', 'unknown')}).`,
+    userMessage: (context) => {
+      const message = `Coral coordinator is recovering (monitoring: ${stringContextValue(context, 'monitoring', 'unknown')}).`;
+      const processes = stringContextValue(context, 'unidentifiedProcesses', '');
+      return processes === '' ? message : `${message} The last launch check could not identify ${processes}.`;
+    },
     remediation: 'Retry the command; Coral will check whether a coordinator is serving.',
     exitCode: 75,
     retryable: true,

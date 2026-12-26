@@ -12,6 +12,9 @@ import {
 } from '#src/infra/upgrade-intent.js';
 import { upgradeIntentPath } from '#src/infra/path/coordinator.js';
 import { REQUIRED_SUCCESSION_OWNERS } from '#src/coordinator/succession/obligations.js';
+import { SupervisorLaunchMemory } from '#src/coordinator-launch/state.js';
+import { readLaunchStatus } from '#src/infra/launch-status.js';
+import * as nodeProcess from '#src/infra/node-process.js';
 
 const build = {
   version: '0.11.0',
@@ -58,6 +61,70 @@ describe('upgrade intent', () => {
   afterEach(() => {
     for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
     vi.restoreAllMocks();
+  });
+
+  it('holds an unidentifiable completed upgrade until both live PIDs prove reuse', () => {
+    const dir = runDir();
+    const path = upgradeIntentPath(dir);
+    const incarnation = nodeProcess.processIncarnationSchema.parse('win32:134419406074166803');
+    const intent = pendingIntent('upgrade');
+    const attemptId = 'attempt-1';
+    const incumbent = { ...intent.incumbent, pid: 999_991, incarnation };
+    const attemptChild = { attemptId, pid: 999_992, incarnation };
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...intent,
+        version: 'v1',
+        revision: 2,
+        incumbent,
+        attemptId,
+        attemptChild,
+        disposition: 'completed',
+        attemptOwner: { kind: 'incumbent', instanceId: incumbent.instanceId, pid: incumbent.pid, incarnation },
+        completionReceipt: {
+          kind: 'serving',
+          attemptId,
+          successor: { instanceId: 'successor', pid: attemptChild.pid, incarnation, build },
+          epochKey: 'epoch-1:lineage-1',
+          controlGeneration: 2,
+          acceptedObligations: [],
+          recordedAt: '2026-09-25T00:59:00.000Z',
+        },
+      }),
+    );
+    expect(readUpgradeIntent(dir).kind).toBe('readable');
+    vi.spyOn(nodeProcess, 'observeProcessLiveness').mockReturnValue('alive');
+    const read = nodeProcess.probeProcessIncarnation;
+    const observations = new Map<number, nodeProcess.ProcessIncarnation | null>([
+      [incumbent.pid, null],
+      [attemptChild.pid, null],
+    ]);
+    vi.spyOn(nodeProcess, 'probeProcessIncarnation').mockImplementation((pid) =>
+      observations.has(pid) ? observations.get(pid)! : read(pid),
+    );
+    const state = new SupervisorLaunchMemory(dir, { pid: process.pid, incarnation }, build.buildSetId);
+    const reserve = () => state.reserve(state.read().owner, build.buildSetId, 'startup');
+    expect(reserve()).toBeNull();
+    expect(readLaunchStatus(dir)).toMatchObject({
+      kind: 'readable',
+      status: { admissionHolds: [{ path, disposition: 'unknown', pids: [incumbent.pid, attemptChild.pid] }] },
+    });
+    const completed = readFileSync(path);
+    writeFileSync(path, '{');
+    expect(reserve()).toBeNull();
+    expect(readLaunchStatus(dir)).toMatchObject({
+      kind: 'readable',
+      status: { admissionHolds: [{ path, disposition: 'unknown', pids: [incumbent.pid, attemptChild.pid] }] },
+    });
+    writeFileSync(path, completed);
+    const reused = nodeProcess.processIncarnationSchema.parse('win32:134419406074166804');
+    observations.set(incumbent.pid, reused);
+    observations.set(attemptChild.pid, incarnation);
+    expect(reserve()).toBeNull();
+    observations.set(attemptChild.pid, reused);
+    expect(reserve()).not.toBeNull();
+    expect(readLaunchStatus(dir)).toMatchObject({ kind: 'readable', status: { admissionHolds: [] } });
   });
 
   it.each([...REQUIRED_SUCCESSION_OWNERS, 'jobs', 'session-continuation'])(

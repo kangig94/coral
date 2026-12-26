@@ -743,6 +743,10 @@ type LiveShutdownGuidance = Readonly<{
   routingCommandAvailability: RoutingCommandAvailability;
 }>;
 
+function admissionPids(pids: number[] | undefined): string {
+  return pids?.length ? ` (${pids.map((pid) => `PID ${pid}`).join(', ')})` : '';
+}
+
 export function formatBackendStatus(
   daemonStatus: BackendStatusFull,
   routingStatus: HandoffRoutingStatusReadResult,
@@ -794,7 +798,7 @@ export function formatBackendStatus(
         `Recorded launch hold ${hold.launchId} (PID ${hold.pid}), last observation ${hold.observation ?? 'unknown'}.`,
       );
     for (const hold of daemonStatus.launchAdmissionHolds ?? [])
-      sections.push(`Recorded admission hold ${hold.path}: ${hold.disposition}.`);
+      sections.push(`Recorded admission hold ${hold.path}${admissionPids(hold.pids)}: ${hold.disposition}.`);
     if (daemonStatus.launchLockHold !== undefined)
       sections.push(
         `Recorded supervisor lock hold ${daemonStatus.launchLockHold.path}: ${daemonStatus.launchLockHold.observation}.`,
@@ -828,7 +832,7 @@ export function formatBackendStatus(
     );
   for (const hold of currentLaunchOwner ? (daemonStatus.launchAdmissionHolds ?? []) : [])
     sections.push(
-      `Coordinator admission ${hold.path}: ${hold.disposition}. The namespace supervisor retries authenticated identity and completed first-acquisition evidence, or independent exact absence. Cleanup-pending affects residue only; unknown occupancy holds conflicting launches in this namespace.`,
+      `Coordinator admission ${hold.path}${admissionPids(hold.pids)}: ${hold.disposition}. The namespace supervisor retries authenticated identity and completed first-acquisition evidence, or independent exact absence. Cleanup-pending affects residue only; unknown occupancy holds conflicting launches in this namespace.`,
     );
   const launchHold = daemonStatus.launchHold;
   for (const hold of currentLaunchOwner ? (daemonStatus.launchInheritedHolds ?? []) : [])

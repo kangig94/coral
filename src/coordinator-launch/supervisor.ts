@@ -27,6 +27,8 @@ import { recordLegacyUpgradeIntent } from './request.js';
 import { type SupervisorLaunchMemory, type LaunchReservation } from './state.js';
 import { POLL_MS, STARTUP_BUDGET_MS } from './timing.js';
 
+const ADMISSION_RETRY_MS = process.platform === 'win32' ? 2_000 : POLL_MS;
+
 function releaseSettledInheritedLaunch(record: SupervisorLaunchMemory, incarnation: string, runDir: string): boolean {
   const settled = record.read();
   const slots = [settled.launch, settled.attempt];
@@ -68,7 +70,7 @@ async function superviseSelectedCandidate(input: {
         : 'recovery';
   const reservation = record.reserve(owner.current, candidate.buildSetId, purpose);
   if (reservation === null) {
-    await sleep(POLL_MS);
+    await sleep(ADMISSION_RETRY_MS);
     return 'retry';
   }
   const initial = spawnAdmittedChild(record, owner.current, reservation, candidate.executable, args, runDir);
@@ -145,6 +147,7 @@ async function selectAndSuperviseCandidate(input: {
     startupBudgetMs,
     onChild,
   });
+  if (process.platform === 'win32' && outcome === 'retry') tried.delete(candidate.executable);
   return { outcome, firstLaunch: false };
 }
 
@@ -319,7 +322,7 @@ async function superviseNamespace(session: NamespaceSupervision): Promise<number
       await awaitOwnedChildrenAfterAuthorityLoss(record);
       return 1;
     }
-    record.reconcileAdmissions();
+    const admission = record.reconcileAdmissions();
     if (process.connected)
       process.send?.({ kind: 'coral-launch-status', status: currentLaunchStatus(runDir) }, () => undefined);
     const reconciled = await reconcileInheritedChildren(session);
@@ -329,6 +332,10 @@ async function superviseNamespace(session: NamespaceSupervision): Promise<number
       owner.lost = true;
       session.repairBridge?.close();
       session.repairBridge = null;
+      continue;
+    }
+    if (process.platform === 'win32' && admission === 'identity-unknown' && session.repairBridge === null) {
+      await sleep(ADMISSION_RETRY_MS);
       continue;
     }
     if (failedLaunches >= 3) {

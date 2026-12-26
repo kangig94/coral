@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   incarnationMayAuthorizeSignal,
+  createRecordedProcessObserver,
+  processIncarnationSchema,
   probeProcessIncarnation,
   probeProcessIncarnationAsync,
   processIncarnationProbeRegistrySize,
@@ -21,7 +23,7 @@ const args = [
   '-NoProfile',
   '-NonInteractive',
   '-Command',
-  `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
+  expect.stringContaining(`[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`),
 ];
 
 describe('windows process incarnation', () => {
@@ -51,6 +53,22 @@ describe('windows process incarnation', () => {
       throw new Error('probe unavailable');
     });
     expect(probeProcessIncarnation(pid, 'win32')).toBeNull();
+  });
+
+  it('settles a reused live PID only on exact process table evidence when StartTime is inaccessible', () => {
+    const recorded = { pid, incarnation: processIncarnationSchema.parse('win32:134419406074166803') };
+    const observe = createRecordedProcessObserver({
+      readIncarnation: (id) => probeProcessIncarnation(id, 'win32'),
+      observeLiveness: () => 'alive',
+    });
+    sync.mockReturnValueOnce(`${pid}:134419406074166803`).mockReturnValueOnce(`${pid}:134419406074166804`);
+    expect(observe(recorded)).toBe('alive');
+    expect(observe(recorded)).toBe('absent');
+    expect(sync.mock.calls[0][1]).toContainEqual(expect.stringContaining('NtQuerySystemInformation'));
+    for (const raw of [`${pid + 1}:134419406074166804`, `${pid}:0`, `${pid}:134419406074166804\n1`]) {
+      sync.mockReturnValueOnce(raw);
+      expect(probeProcessIncarnation(pid, 'win32')).toBeNull();
+    }
   });
 
   it('never resolves a probe from PATH or interpolates an invalid PID', async () => {

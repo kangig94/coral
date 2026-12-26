@@ -217,14 +217,55 @@ function windowsIncarnationCommand(pid: number) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
+      `
+$ErrorActionPreference = 'Stop'
+try {
+  [System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()
+} catch [System.ArgumentException] {
+  exit 1
+} catch {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class ProcessTable {
+    [DllImport("ntdll.dll")]
+    private static extern int NtQuerySystemInformation(int kind, [Out] byte[] buffer, int size, out int used);
+
+    public static string Find(int pid) {
+        // SYSTEM_PROCESS_INFORMATION keeps the full FILETIME, including the digit lost by CIM.
+        const int SystemProcessInformation = 5;
+        const int CreateTime = 0x20;
+        int uniqueProcessId = IntPtr.Size == 8 ? 0x50 : 0x44;
+        int used;
+        NtQuerySystemInformation(SystemProcessInformation, null, 0, out used);
+        if (used <= 0) return null;
+        byte[] data = new byte[checked(used + 65536)];
+        if (NtQuerySystemInformation(SystemProcessInformation, data, data.Length, out used) != 0 ||
+            used > data.Length) return null;
+        for (int offset = 0; offset <= used - uniqueProcessId - IntPtr.Size; ) {
+            int next = BitConverter.ToInt32(data, offset);
+            if (next != 0 && (next < uniqueProcessId + IntPtr.Size || next > used - offset)) return null;
+            long id = IntPtr.Size == 8 ? BitConverter.ToInt64(data, offset + uniqueProcessId)
+                                       : BitConverter.ToInt32(data, offset + uniqueProcessId);
+            if (id == pid) return id + ":" + BitConverter.ToInt64(data, offset + CreateTime);
+            if (next == 0) break;
+            offset += next;
+        }
+        return null;
+    }
+}
+'@
+  [ProcessTable]::Find(${pid})
+}`,
     ],
   };
 }
 
 function windowsIncarnation(pid: number, stdout: string): ProcessIncarnation | null {
   // Preserve every FILETIME digit. A JS number would round the low bits.
-  const value = stdout.trim();
+  const raw = stdout.trim();
+  const value = raw.startsWith(`${pid}:`) ? raw.slice(raw.indexOf(':') + 1) : raw;
   if (!/^[1-9]\d{17}$/u.test(value)) return null;
   const token = `win32:${value}` as ProcessIncarnation;
   if (pid === process.pid) windowsSelf = token;
