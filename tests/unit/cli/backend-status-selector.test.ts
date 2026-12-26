@@ -197,6 +197,7 @@ it('shows persisted holds without inventing an owner or suppressing startup', as
     status: {
       version: 1,
       hold: { kind: 'target-indeterminate', requestId: 'old-request' },
+      admissionHolds: [{ path: 'upgrade.v1.json', disposition: 'unknown', pids: [1234, 5678] }],
       inheritedHolds: [],
       signalHolds: [],
     },
@@ -206,6 +207,7 @@ it('shows persisted holds without inventing an owner or suppressing startup', as
     expect(result.launchHold).toEqual({ kind: 'target-indeterminate', requestId: 'old-request' });
     const text = formatBackendStatus(result, { kind: 'absent' }, null);
     expect(text).toContain('old-request');
+    expect(text).toContain('upgrade.v1.json (PID 1234, PID 5678)');
     expect(text).not.toContain('supervisor retries');
     expect(text).toContain('command=coral-cli backend start');
   } finally {

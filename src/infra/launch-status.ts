@@ -43,7 +43,13 @@ const statusSchema = z
       .optional(),
     publicationFailure: z.object({ code: z.literal('status-publication-unavailable'), detail: z.string() }).optional(),
     admissionHolds: z
-      .array(z.object({ path: z.string(), disposition: z.enum(['unknown', 'acquisition-window', 'cleanup-pending']) }))
+      .array(
+        z.object({
+          path: z.string(),
+          disposition: z.enum(['unknown', 'acquisition-window', 'cleanup-pending']),
+          pids: z.array(z.number().int().safe().positive()).optional(),
+        }),
+      )
       .optional(),
     controllerEvidenceRefusals: z
       .array(z.object({ path: z.string(), observation: z.string(), observedAt: z.string().optional() }).passthrough())

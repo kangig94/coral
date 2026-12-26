@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 import { pluginRootNamespace } from '../../infra/plugin-identity.js';
 import { createRealRuntime } from '../../runtime/real.js';
@@ -23,6 +23,7 @@ import { isNoEntryError } from '../../infra/fs-errors.js';
 import { isRecord } from '../../infra/json.js';
 import { readBuildFlavor, readBundleHash, resolveStrictBundleIdentity } from '../../infra/bundle-manifest.js';
 import { listLaunchAdmissions, readLaunchAdmission } from '../../infra/launch-admission-record.js';
+import { readLaunchStatus } from '../../infra/launch-status.js';
 import { STARTUP_BUDGET_MS } from '../../coordinator-launch/timing.js';
 import { recordLegacyUpgradeIntent } from '../../coordinator-launch/request.js';
 import { attemptExclusiveFileLockSync } from '../../infra/fs-lock.js';
@@ -972,7 +973,7 @@ async function observeBackendReady(
       timePort.monotonicNow() - lastHealthAnswerAt >= BigInt(LEGACY_RECOVERY_BUDGET_MS) &&
       startupRemainingMs === null
     ) {
-      throw documentedCoralSetupError('coordinator_recovering', { monitoring: 'unknown' });
+      throw coordinatorRecovering(paths.runDir, 'unknown');
     }
     monitoring = info === null ? 'unknown' : info.sentinel !== undefined ? 'available' : 'unavailable';
     if (info?.sentinel !== undefined || observedHealth?.sentinel !== undefined) {
@@ -1063,7 +1064,17 @@ async function observeBackendReady(
       await timePort.sleep(pollMs);
     }
   }
-  throw documentedCoralSetupError('coordinator_recovering', { monitoring });
+  throw coordinatorRecovering(paths.runDir, monitoring);
+}
+
+function coordinatorRecovering(runDir: string, monitoring: 'available' | 'unavailable' | 'unknown'): CoralSetupError {
+  const launch = readLaunchStatus(runDir);
+  const holds = launch.kind === 'readable' ? launch.status.admissionHolds : undefined;
+  const identities = holds?.flatMap((hold) => (hold.pids ?? []).map((pid) => `PID ${pid} in ${basename(hold.path)}`));
+  return documentedCoralSetupError('coordinator_recovering', {
+    monitoring,
+    ...(identities?.length ? { unidentifiedProcesses: identities.join(', ') } : {}),
+  });
 }
 
 /**

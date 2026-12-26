@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type * as timers from 'node:timers/promises';
 
 import { expect, it, vi } from 'vitest';
 
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   reconcile: vi.fn().mockResolvedValue({ inherited: [], repairBridge: null }),
   serving: vi.fn(),
   incarnation: vi.fn(),
+  sleep: vi.fn(),
   pending: null as { value: PendingAttempt | null } | null,
 }));
 const manifest = {
@@ -26,6 +28,10 @@ const manifest = {
   bundleHash: 'hash-A',
 };
 
+vi.mock('node:timers/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof timers>()),
+  setTimeout: mocks.sleep,
+}));
 vi.mock('#src/infra/failure-domain.js', () => ({
   acquireFailureDomainRoot: async () => ({ kind: 'unavailable', reason: 'test' }),
 }));
@@ -99,6 +105,41 @@ it('does not exhaust after two failures, a serving launch, and an unserved promo
     expect(mocks.select).toHaveBeenCalledTimes(4);
     expect(record.release).not.toHaveBeenCalled();
     expect(owner.release).toHaveBeenCalledOnce();
+  } finally {
+    process.chdir(cwd);
+    process.env = env;
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === 'win32')('paces unknown identities before trying an eligible build', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'coral-identity-hold-'));
+  const cwd = process.cwd();
+  const env = { ...process.env };
+  const owner = { current: { id: 'owner' }, lost: false, release: vi.fn() };
+  const record = {
+    reconcileAdmissions: vi.fn().mockReturnValueOnce('identity-unknown').mockReturnValue('reconciled'),
+    hasAuthority: () => true,
+    normalize: vi.fn(),
+    read: () => ({ launch: null, attempt: null }),
+    reserve: vi.fn(() => null),
+    clearHold: vi.fn(),
+  };
+  mocks.acquire.mockResolvedValue({ record, owner, incarnation: testIncarnation('owner'), replacement: false });
+  mocks.reconcile.mockResolvedValueOnce({ inherited: [{ id: 'unknown-child' }], repairBridge: null });
+  mocks.select
+    .mockClear()
+    .mockResolvedValueOnce({ kind: 'candidate', candidate: { executable: '/test/backend', buildSetId: 'build-A' } })
+    .mockResolvedValueOnce({ kind: 'released' });
+  mocks.sleep.mockClear();
+  try {
+    expect(await runNamespaceSupervisor('/test/backend', [], runDir)).toBe(0);
+    expect(mocks.sleep).toHaveBeenNthCalledWith(1, 2_000);
+    expect(mocks.sleep).toHaveBeenNthCalledWith(2, 2_000);
+    expect(mocks.sleep).toHaveBeenCalledBefore(mocks.select);
+    expect(record.reconcileAdmissions).toHaveBeenCalledTimes(3);
+    expect(record.reserve).toHaveBeenCalledOnce();
+    expect(mocks.select.mock.calls[1][0].tried.size).toBe(0);
   } finally {
     process.chdir(cwd);
     process.env = env;

@@ -266,13 +266,27 @@ describe('ipc ensure', () => {
     makeHome();
     const root = createPluginRoot();
     writeDiscovery(root, { sentinel: { version: 1, id: 'wedged' } });
+    const runDir = coordinatorPaths('prod').runDir;
+    writeFileSync(
+      join(runDir, 'launch-status.v1.json'),
+      JSON.stringify({
+        version: 1,
+        admissionHolds: [
+          { path: upgradeIntentPath(runDir), disposition: 'unknown', pids: [1234] },
+          { path: join(runDir, 'child.json'), disposition: 'acquisition-window', pids: [5678] },
+        ],
+      }),
+    );
     mockState.health.mockRejectedValue(new Error('no answer'));
     vi.useFakeTimers();
     const { ensure } = await importEnsure();
     const result = ensure('jobs.detail', root);
-    const assertion = expect(result).rejects.toMatchObject({ code: 'coordinator_recovering' });
+    const failure = result.catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(32_000);
-    await assertion;
+    expect(await failure).toMatchObject({
+      code: 'coordinator_recovering',
+      userMessage: expect.stringMatching(/PID 1234.*upgrade\.v1\.json.*PID 5678.*child\.json/u),
+    });
     expect(mockState.spawn).toHaveBeenCalledTimes(1);
   });
 
