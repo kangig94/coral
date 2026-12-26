@@ -12,7 +12,7 @@ Hook registration is split per client, each `plugin.json` pointing at its own fi
 | `SessionStart` (`compact`) | `kb-promote-gate.mjs`, `post-compact.mjs`                                               | Restore KB/promotion guidance and recover active jobs after compaction           |
 | `SubagentStart`            | `subagent-start.mjs`, `coral-start.mjs`, `kb-start.mjs`                                | Inject subagent guidelines, Coral tooling and KB                                 |
 | `PreCompact`               | `pre-compact.mjs`                                                                       | Snapshot active jobs before compaction                                           |
-| `UserPromptSubmit`         | `kb-promote-gate.mjs`, `ralph-loop.mjs`, `kb-memo-reminder.mjs`, `coral-skill-vars.mjs` | KB flags, Ralph loop state, memo reminders, skill vars                           |
+| `UserPromptSubmit`         | `kb-promote-gate.mjs`, `ralph-loop.mjs`, `coral-skill-vars.mjs`                          | KB flags, Ralph loop state, skill vars                                           |
 | `PreToolUse` (`Skill`)     | `kb-promote-gate.mjs`, `ralph-loop.mjs`, `coral-skill-vars.mjs`                         | Same state setup for skill-initiated flows                                       |
 | `PreToolUse` (`Bash`)      | `bash-rewrite.mjs`                                                                      | Put `coral-cli` on PATH, default session owner, track background work        |
 | `PreToolUse` (`Monitor`)   | `monitor-track.mjs`                                                                     | Wrap the Monitor command for lifecycle tracking (skips ws + persistent monitors) |

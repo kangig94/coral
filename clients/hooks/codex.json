@@ -97,11 +97,6 @@
           },
           {
             "type": "command",
-            "command": "node -e \"const r=process.env.PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/kb-memo-reminder.mjs",
-            "timeout": 15
-          },
-          {
-            "type": "command",
             "command": "node -e \"const r=process.env.PLUGIN_ROOT;if(r&&require('node:fs').statSync(r,{throwIfNoEntry:false})?.isDirectory()){process.env.CLAUDE_PLUGIN_ROOT=r;process.argv[1]=require('node:path').resolve(r,process.argv[1]);require('node:module').runMain()}\" ./hooks/coral-skill-vars.mjs",
             "timeout": 15
           }

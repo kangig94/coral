@@ -31,7 +31,7 @@ function renderEquippedTools(equippedTools) {
   // section reads one blank line per gap.
   return [
     '⚠ Equipped tools are capabilities the user explicitly installed via /equip to improve your work.',
-    'You MUST use every applicable equipped tool as the highest-priority first pass, before built-in tools or manual alternatives:',
+    'Use each applicable equipped tool first, before built-in tools or manual alternatives:',
     ...lines,
   ].join('\n');
 }

@@ -32,7 +32,7 @@ if (!isKbEnabled()) process.exit(0);
 
 const FLAG_PREFIX = 'kb-active-';
 const FLAG_SWEEP_TTL_MS = 24 * 60 * 60_000;
-const SESSION_KB_REMINDER = 'If you learned anything during this session that would be useful in future sessions, preserve the memo -> review -> promotion workflow and promote only durable knowledge via CLI kb promote after reviewing memos. Use CLI kb search to check for duplicates first. Do not bypass memo review.';
+const SESSION_KB_REMINDER = 'If this session turned up something that would save someone hours (a painful root cause, a gotcha that contradicts the docs, a decision the code does not show), preserve the memo -> review -> promotion workflow and promote only durable knowledge via CLI kb promote after reviewing memos. Use CLI kb search to check for duplicates first. Do not bypass memo review.';
 
 try {
   const input = JSON.parse(await readStdin());

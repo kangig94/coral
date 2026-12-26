@@ -184,7 +184,7 @@ describe('renderInject {{EQUIPPED_TOOLS}}', () => {
     });
 
     expect(out).toContain('⚠ Equipped tools are capabilities the user explicitly installed via /equip');
-    expect(out).toContain('MUST use every applicable equipped tool as the highest-priority first pass');
+    expect(out).toContain('Use each applicable equipped tool first');
     expect(out).toContain('- codebase-memory: mandatory first stop for any code work.');
     expect(out).toContain('  - Use search_graph before opening files.');
     expect(out).toContain('  - Manual grep/read is a fallback only.');
