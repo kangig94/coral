@@ -8,11 +8,15 @@ const providerAgentFragment = readFileSync(
   'utf8',
 ).trimEnd();
 
+const reviewFragment = readFileSync(new URL('../../../clients/inject/review.md', import.meta.url), 'utf8').trimEnd();
+
 const mockStorage = {
-  readFileSync: vi.fn((path: string, _encoding: 'utf-8') => {
+  readFileSync: vi.fn((nativePath: string, _encoding: 'utf-8') => {
+    const path = nativePath.replaceAll('\\', '/');
     if (path.endsWith('/inject/core.md')) return mockCoreFragment;
     if (path.endsWith('/inject/tools.md')) return '';
     if (path.endsWith('/inject/provider-agent.md')) return providerAgentFragment;
+    if (path.endsWith('/inject/review.md')) return reviewFragment;
     throw new Error(`unexpected read: ${path}`);
   }),
 };
@@ -48,6 +52,6 @@ describe('applyInjectBundle', () => {
     mockCoreFragment = 'guidelines';
     const applyInjectBundle = await loadApply();
     const result = applyInjectBundle({ ...baseRequest, systemPrompt: 'caller system' }, runtime());
-    expect(result.systemPrompt).toBe(`guidelines\n\n${providerAgentFragment}\n\ncaller system`);
+    expect(result.systemPrompt).toBe(`guidelines\n\n${providerAgentFragment}\n\n${reviewFragment}\n\ncaller system`);
   });
 });

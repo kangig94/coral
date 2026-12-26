@@ -63,7 +63,7 @@ The `clients/inject/` directory separates behavioral guidelines, tools, and audi
 | Fragment             | Role                                                                 |
 | -------------------- | -------------------------------------------------------------------- |
 | `core.md`            | Shared behavioral guidelines                                         |
-| `review.md`          | How the main session judges review findings                          |
+| `review.md`          | How the session that acts on a review judges its findings            |
 | `tools.md`           | Path aliases and the live equipped-tools placeholder                 |
 | `cli.md`             | The CLI, sandbox guidance, session job wait rule, and running-turn send guidance |
 | `orchestrator.md`    | How the top-level session launches project and Coral agents          |
@@ -99,7 +99,7 @@ Path aliases in `tools.md` teach agents to open `CORAL_METHODS/HOW-*.md` and `CO
 | Fragment             | SessionStart (`asOwner: true`) | SubagentStart (`asOwner: false`) | Provider child | KB disabled |
 | -------------------- | ------------------------------ | -------------------------------- | -------------- | ----------- |
 | `core.md`            | included                       | included                         | included       | included    |
-| `review.md`          | included                       | omitted                          | omitted        | included    |
+| `review.md`          | included                       | omitted                          | included       | included    |
 | `tools.md`           | included                       | included                         | included       | included    |
 | `cli.md`             | included                       | included                         | omitted        | included    |
 | `orchestrator.md`    | included                       | omitted                          | omitted        | included    |
